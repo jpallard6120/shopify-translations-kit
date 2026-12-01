@@ -41,7 +41,16 @@ shopify store auth --store my-shop.myshopify.com \
 
 Run from your theme folder, or pass `--path`. Flags mirror the core theme commands, including
 their env vars: `--store` (`SHOPIFY_FLAG_STORE`), `--theme` (`SHOPIFY_FLAG_THEME_ID`), `--live`
-(`SHOPIFY_FLAG_LIVE`), `--allow-live` (`SHOPIFY_FLAG_ALLOW_LIVE`), `--path` (`SHOPIFY_FLAG_PATH`).
+(`SHOPIFY_FLAG_LIVE`), `--allow-live` (`SHOPIFY_FLAG_ALLOW_LIVE`), `--path` (`SHOPIFY_FLAG_PATH`),
+`--environment` (`SHOPIFY_FLAG_ENVIRONMENT`).
+
+**`shopify.theme.toml` environments** work like core: `-e <name>` applies that environment's keys
+(`store`, `theme`, `live`, `path`…) to flags you didn't pass explicitly; without `-e`, an environment
+named `default` is used if present. Keys the plugin doesn't have (`live-reload`, `ignore`…) are
+ignored. The file is searched from `--path` upward.
+
+**Store fallback:** with no `--store` and none from an environment, the plugin uses the store core
+theme commands remember from your last `shopify theme … --store` (read-only).
 
 **Choosing a theme:** `--theme <id>`, or `--live` for the published theme. With neither, you pick
 from the store's themes in the CLI's own searchable list (grouped by role, like `shopify theme pull`).
@@ -139,6 +148,11 @@ Shopify doesn't document CLI plugins. What this plugin relies on, from reading C
   verifies the exports after importing. Core theme commands build their picker with
   `renderAutocompletePrompt({message, choices: [{label, value, group}]})`. If no chunk qualifies,
   the plugin falls back to requiring `--theme` / `--live`.
+- **Environments and the remembered store** aren't available to plugins: they're implemented in
+  cli-kit's base `Command` (`resultWithEnvironment`) and the theme command base, which a plugin
+  doesn't extend. The plugin reimplements the same rules (explicit flags and `SHOPIFY_FLAG_*` win;
+  `default` environment when no `-e`; boolean keys can only be `true`) and reads the remembered
+  store from the CLI's `shopify-cli-theme-conf` settings (`themeStore`). It never writes there.
 - **Telemetry:** the CLI's prerun/postrun hooks run for plugin commands too, so Shopify's usage
   analytics see the command name, like any core command.
 - When linked for development, the CLI warns that the plugin "is a linked ESM module and cannot be

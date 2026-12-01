@@ -62,7 +62,7 @@ Typical use: after creating a theme from a GitHub branch (which starts without t
   }
 
   async run(): Promise<void> {
-    const {flags} = await this.parse(Push)
+    const flags = await this.parseWithEnvironment(Push)
     const root = this.resolvePath(flags.path)
     const admin = this.createAdmin(flags.store, flags['api-version'])
 

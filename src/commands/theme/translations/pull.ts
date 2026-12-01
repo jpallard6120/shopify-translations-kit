@@ -40,7 +40,7 @@ Each translations/<locale>/ folder is rewritten entirely, so translations remove
   }
 
   async run(): Promise<void> {
-    const {flags} = await this.parse(Pull)
+    const flags = await this.parseWithEnvironment(Pull)
     const root = this.resolvePath(flags.path)
     const admin = this.createAdmin(flags.store, flags['api-version'])
 
