@@ -112,7 +112,9 @@ To remove it: `shopify plugins unlink shopify-translations-kit`.
 
 ## Usage
 
-Run the commands from your theme folder, or pass `--path`.
+Run the commands from your theme folder, or pass `--path`. In an interactive terminal, the long
+steps (fetching and writing translations) show a progress bar. It's hidden in CI and when output
+is piped.
 
 ### `shopify theme translations pull [--theme <id> | --live]`
 
@@ -281,3 +283,16 @@ Shopify doesn't document CLI plugins. This is what the plugin relies on, from re
   settings (`themeStore`). It never writes there.
 - **Telemetry:** the CLI's prerun and postrun hooks also run for plugin commands, so Shopify's usage
   analytics see the command name, as for any core command.
+
+### Stores with many languages and markets
+
+Translations are fetched with one query field per language, plus one per language × market (to
+detect market adaptations). Each field costs about 4 points per batch of 10 resources, and a single
+Admin API query may cost at most 1,000. So:
+
+- Markets are fetched in pages of 250, so none are missed.
+- Translation fields are split across several queries, 50 per query (about 210 points each), and the
+  results are merged per resource.
+- The client reads Shopify's rate-limit bucket after each query, and waits for it to refill before
+  it runs low, instead of failing with `THROTTLED`. Throttled or network failures are retried up
+  to 5 times.

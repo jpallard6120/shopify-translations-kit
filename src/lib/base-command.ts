@@ -4,6 +4,7 @@ import {join, resolve} from 'node:path'
 import {AdminClient, DEFAULT_API_VERSION} from './admin.js'
 import {ENVIRONMENTS_FILE, loadEnvironment, rememberedThemeStore} from './environment.js'
 import {AbortError} from './errors.js'
+import {ProgressBar} from './progress.js'
 import {type Theme, getTheme, listThemes, themeNumericId} from './resources.js'
 import {isInteractive, loadHostUi} from './ui.js'
 
@@ -147,6 +148,16 @@ export abstract class TranslationsCommand extends Command {
       defaultValue: false,
     })
     if (!confirmed) this.abort('Cancelled. Nothing was written.')
+  }
+
+  /** Run a long phase with a progress bar; the bar is always cleared, even when fn throws. */
+  protected async withProgress<R>(label: string, total: number, fn: (tick: () => void) => Promise<R>): Promise<R> {
+    const bar = new ProgressBar(label, total).start()
+    try {
+      return await fn(() => bar.tick())
+    } finally {
+      bar.stop()
+    }
   }
 
   /** Expected failure: rendered by the CLI as a plain error box, no stack trace. */

@@ -64,6 +64,14 @@ export interface TranslationAlias {
   market: Market | null
 }
 
+/** Translation aliases, and the GraphQL selection(s) that fetch them. */
+export interface TranslationQuery {
+  aliases: TranslationAlias[]
+  selections: string[]
+}
+
+const ALIASES_PER_QUERY = 50
+
 export const themeNumericId = (gid: string): string => gid.split('/').pop()!
 
 export const themeGid = (themeId: string): string => `gid://shopify/OnlineStoreTheme/${themeId}`
@@ -110,9 +118,8 @@ function resourceForThemeFile(filename: string, themeId: string): string | null 
 export async function getShopMeta(admin: AdminClient): Promise<ShopMeta> {
   const data = await admin.query<{
     shopLocales: {locale: string; primary: boolean; published: boolean}[]
-    markets: {nodes: Market[]}
     themes: {nodes: Theme[]}
-  }>('{ shopLocales { locale primary published } markets(first: 50) { nodes { id handle } } themes(first: 1, roles: [MAIN]) { nodes { id name role } } }')
+  }>('{ shopLocales { locale primary published } themes(first: 1, roles: [MAIN]) { nodes { id name role } } }')
   const primary = data.shopLocales.find((l) => l.primary)
   const liveTheme = data.themes.nodes[0]
   if (!primary) throw new AbortError('The store has no primary locale.')
@@ -120,9 +127,24 @@ export async function getShopMeta(admin: AdminClient): Promise<ShopMeta> {
   return {
     primaryLocale: primary.locale,
     locales: data.shopLocales.filter((l) => !l.primary).map((l) => l.locale),
-    markets: data.markets.nodes,
+    markets: await listMarkets(admin),
     liveTheme,
   }
+}
+
+/** Every market, all pages: a market adaptation in any of them must be detected. */
+async function listMarkets(admin: AdminClient): Promise<Market[]> {
+  const markets: Market[] = []
+  let after: string | null = null
+  do {
+    const data: {markets: {nodes: Market[]; pageInfo: {hasNextPage: boolean; endCursor: string}}} = await admin.query(
+      'query($after: String) { markets(first: 250, after: $after) { nodes { id handle } pageInfo { hasNextPage endCursor } } }',
+      {after},
+    )
+    markets.push(...data.markets.nodes)
+    after = data.markets.pageInfo.hasNextPage ? data.markets.pageInfo.endCursor : null
+  } while (after)
+  return markets
 }
 
 export async function getTheme(admin: AdminClient, themeId: string): Promise<Theme> {
@@ -146,17 +168,23 @@ export async function listThemes(admin: AdminClient): Promise<Theme[]> {
 }
 
 /** GraphQL selection for a resource with one translations alias per locale (and per market). */
-export function translationSelection(locales: string[], markets: Market[] = []): {aliases: TranslationAlias[]; selection: string} {
-  const safe = (s: string) => s.replace(/\W/g, '_')
+export function translationSelection(locales: string[], markets: Market[] = []): TranslationQuery {
+  // Aliases are numbered, not derived from market handles: "b2b-pros" and "b2b_pros" would collide.
   const aliases: TranslationAlias[] = []
   for (const locale of locales) {
-    aliases.push({alias: `t_${safe(locale)}`, locale, market: null})
-    for (const market of markets) aliases.push({alias: `t_${safe(locale)}__${safe(market.handle)}`, locale, market})
+    aliases.push({alias: `t${aliases.length}`, locale, market: null})
+    for (const market of markets) aliases.push({alias: `t${aliases.length}`, locale, market})
   }
-  const translations = aliases
-    .map((a) => `${a.alias}: translations(locale: "${a.locale}"${a.market ? `, marketId: "${a.market.id}"` : ''}) { key value locale outdated }`)
-    .join(' ')
-  return {aliases, selection: `resourceId translatableContent { key value digest locale } ${translations}`}
+  const field = (a: TranslationAlias) =>
+    `${a.alias}: translations(locale: "${a.locale}"${a.market ? `, marketId: "${a.market.id}"` : ''}) { key value locale outdated }`
+  // Each alias costs ~4 points per batch of 10 resources, and a query may cost at most 1,000.
+  // Split the aliases across queries so stores with many markets stay well under that.
+  const selections: string[] = []
+  for (let i = 0; i === 0 || i < aliases.length; i += ALIASES_PER_QUERY) {
+    const chunk = aliases.slice(i, i + ALIASES_PER_QUERY).map(field).join(' ')
+    selections.push(i === 0 ? `resourceId translatableContent { key value digest locale } ${chunk}` : `resourceId ${chunk}`)
+  }
+  return {aliases, selections}
 }
 
 export const translationsOf = (node: ResourceNode, alias: string): Translation[] => (node[alias] as Translation[] | undefined) ?? []
@@ -206,15 +234,38 @@ export async function themeResourceIds(admin: AdminClient, themeId: string, live
 }
 
 /** Fetch resources by GID; GIDs that don't exist on the theme are silently dropped by the API. */
-export async function getResources(admin: AdminClient, ids: string[], selection: string): Promise<ResourceNode[]> {
-  const nodes: ResourceNode[] = []
-  for (let i = 0; i < ids.length; i += 10) {
-    const batch = ids.slice(i, i + 10)
-    const data = await admin.query<{translatableResourcesByIds: {nodes: ResourceNode[]}}>(
-      `query($ids: [ID!]!) { translatableResourcesByIds(first: ${batch.length}, resourceIds: $ids) { nodes { ${selection} } } }`,
-      {ids: batch},
-    )
-    nodes.push(...data.translatableResourcesByIds.nodes)
+const RESOURCES_PER_QUERY = 10
+
+/** How many queries getResources will run, for progress reporting. */
+export const resourceQueryCount = (resourceCount: number, query: TranslationQuery): number =>
+  Math.ceil(resourceCount / RESOURCES_PER_QUERY) * query.selections.length
+
+/**
+ * Fetch resources by GID with their translations. When the aliases span several selections,
+ * each batch is queried once per selection and the results are merged per resource.
+ * GIDs that don't exist on the theme are silently dropped by the API.
+ */
+export async function getResources(
+  admin: AdminClient,
+  ids: string[],
+  query: TranslationQuery,
+  onQuery: () => void = () => {},
+): Promise<ResourceNode[]> {
+  const byId = new Map<string, ResourceNode>()
+  for (let i = 0; i < ids.length; i += RESOURCES_PER_QUERY) {
+    const batch = ids.slice(i, i + RESOURCES_PER_QUERY)
+    for (const selection of query.selections) {
+      const data = await admin.query<{translatableResourcesByIds: {nodes: ResourceNode[]}}>(
+        `query($ids: [ID!]!) { translatableResourcesByIds(first: ${batch.length}, resourceIds: $ids) { nodes { ${selection} } } }`,
+        {ids: batch},
+      )
+      for (const node of data.translatableResourcesByIds.nodes) {
+        const existing = byId.get(node.resourceId)
+        if (existing) Object.assign(existing, node)
+        else byId.set(node.resourceId, node)
+      }
+      onQuery()
+    }
   }
-  return nodes
+  return [...byId.values()]
 }

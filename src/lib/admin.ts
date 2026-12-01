@@ -18,6 +18,7 @@ export const REQUIRED_SCOPES = ['read_translations', 'write_translations', 'read
  */
 export class AdminClient {
   private readonly workDir = mkdtempSync(join(tmpdir(), 'shopify-translations-kit-'))
+  private throttle: ThrottleStatus | undefined
 
   constructor(
     private readonly config: Config,
@@ -31,8 +32,8 @@ export class AdminClient {
       try {
         return await this.execute<T>(query, variables, false)
       } catch (error) {
-        if (attempt >= 3 || !isTransient(error)) throw error
-        await new Promise((resolve) => setTimeout(resolve, 1000 * attempt))
+        if (attempt >= 5 || !isTransient(error)) throw error
+        await sleep(Math.min(2000 * attempt, 10_000))
       }
     }
   }
@@ -51,6 +52,7 @@ export class AdminClient {
     if (!command) {
       throw new AbortError('This Shopify CLI has no `shopify store execute` command.', 'Update Shopify CLI.')
     }
+    await this.waitForBudget()
     const outputFile = join(this.workDir, 'result.json')
     rmSync(outputFile, {force: true})
     const argv = [
@@ -68,16 +70,42 @@ export class AdminClient {
     const captured = await runIsolated(() => CommandClass.run(argv, this.config))
     if (captured.error !== undefined) throw toAbortError(captured.error, captured.output, this.store)
 
-    let result: {data?: T; errors?: unknown}
+    let result: {data?: T; errors?: unknown; extensions?: {cost?: {throttleStatus?: ThrottleStatus}}}
     try {
       result = JSON.parse(readFileSync(outputFile, 'utf8'))
     } catch {
       throw new AbortError('`shopify store execute` returned no result.', captured.output.trim() || undefined)
     }
+    this.throttle = result.extensions?.cost?.throttleStatus ?? this.throttle
     if (result.errors) throw new AbortError('GraphQL operation failed.', JSON.stringify(result.errors, null, 2))
     return (result.data ?? result) as T
   }
+
+  /**
+   * Shopify's Admin API uses a leaky bucket (e.g. 2,000 points, refilling 100/s). Pulling stores
+   * with many markets runs many ~200-point queries, so wait for the bucket to refill instead of
+   * hitting THROTTLED errors.
+   */
+  private async waitForBudget(): Promise<void> {
+    if (!this.throttle) return
+    const {currentlyAvailable, restoreRate, maximumAvailable} = this.throttle
+    const reserve = Math.min(MIN_AVAILABLE, maximumAvailable / 2)
+    if (currentlyAvailable >= reserve || restoreRate <= 0) return
+    await sleep(Math.ceil(((reserve - currentlyAvailable) / restoreRate) * 1000))
+    this.throttle = {...this.throttle, currentlyAvailable: reserve}
+  }
 }
+
+interface ThrottleStatus {
+  maximumAvailable: number
+  currentlyAvailable: number
+  restoreRate: number
+}
+
+/** Keep at least this much query budget before sending the next query. */
+const MIN_AVAILABLE = 500
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 class ExitIntercepted extends Error {
   constructor(readonly code: number | string | null | undefined) {

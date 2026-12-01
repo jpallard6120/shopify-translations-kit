@@ -4,6 +4,7 @@ import {type RepoEntry, readLocale, repoLocales} from '../../../lib/files.js'
 import {
   getResources,
   getShopMeta,
+  resourceQueryCount,
   themeNumericId,
   themeResourceIds,
   translationSelection,
@@ -84,9 +85,14 @@ Typical use: after creating a theme from a GitHub branch (which starts without t
     }
     if (repo.length === 0) this.abort(`No translations found under ${root}/translations. Run \`shopify theme translations pull\` first.`)
 
-    const {aliases, selection} = translationSelection(locales)
+    const query = translationSelection(locales)
+    const {aliases} = query
+    const ids = await themeResourceIds(admin, targetId, liveId)
+    const nodes = await this.withProgress('Fetching target translations', resourceQueryCount(ids.length, query), (tick) =>
+      getResources(admin, ids, query, tick),
+    )
     const index = new Map<string, TargetKey>()
-    for (const node of await getResources(admin, await themeResourceIds(admin, targetId, liveId), selection)) {
+    for (const node of nodes) {
       for (const c of node.translatableContent) {
         index.set(c.key, {resourceId: node.resourceId, value: c.value, digest: c.digest, existing: {}})
       }
@@ -135,7 +141,8 @@ Typical use: after creating a theme from a GitHub branch (which starts without t
     }
     await this.confirmLiveWrite(target, flags['allow-live'])
 
-    const byResource = new Map<string, {locale: string; key: string; value: string; translatableContentDigest: string}[]>()
+    type TranslationInput = {locale: string; key: string; value: string; translatableContentDigest: string}
+    const byResource = new Map<string, TranslationInput[]>()
     for (const i of toWrite) {
       const list = byResource.get(i.target.resourceId) ?? []
       list.push({
@@ -147,25 +154,30 @@ Typical use: after creating a theme from a GitHub branch (which starts without t
       byResource.set(i.target.resourceId, list)
     }
 
+    const chunks: {resourceId: string; translations: TranslationInput[]}[] = []
+    for (const [resourceId, translations] of byResource) {
+      for (let i = 0; i < translations.length; i += 50) chunks.push({resourceId, translations: translations.slice(i, i + 50)})
+    }
+
     let written = 0
     const errors: string[] = []
-    for (const [resourceId, translations] of byResource) {
-      for (let i = 0; i < translations.length; i += 50) {
-        const chunk = translations.slice(i, i + 50)
+    await this.withProgress('Writing translations', chunks.length, async (tick) => {
+      for (const {resourceId, translations} of chunks) {
         try {
           const data = await admin.mutate<{
             translationsRegister: {userErrors: {field: string[] | null; message: string; code: string}[]; translations: {key: string}[] | null}
           }>(
             'mutation($resourceId: ID!, $translations: [TranslationInput!]!) { translationsRegister(resourceId: $resourceId, translations: $translations) { userErrors { field message code } translations { key locale } } }',
-            {resourceId, translations: chunk},
+            {resourceId, translations},
           )
           written += data.translationsRegister.translations?.length ?? 0
           for (const e of data.translationsRegister.userErrors) errors.push(`${resourceId}: ${e.code} ${e.message} (${e.field?.join('.') ?? ''})`)
         } catch (error) {
           errors.push(`${resourceId}: ${error instanceof Error ? error.message : String(error)}`)
         }
+        tick()
       }
-    }
+    })
 
     this.log(`written: ${written}/${toWrite.length}`)
     if (errors.length > 0) this.abort(`${errors.length} errors:\n${errors.join('\n')}`)

@@ -5,6 +5,7 @@ import {
   fileForResource,
   getResources,
   getShopMeta,
+  resourceQueryCount,
   themeNumericId,
   themeResourceIds,
   translationSelection,
@@ -51,8 +52,12 @@ Each translations/<locale>/ folder is rewritten entirely, so translations remove
     const themeId = themeNumericId(theme.id)
     this.log(`Pulling from "${theme.name}" (#${themeId}, ${theme.role}); ${meta.primaryLocale} → ${meta.locales.join(', ')}`)
 
-    const {aliases, selection} = translationSelection(meta.locales, meta.markets)
-    const nodes = await getResources(admin, await themeResourceIds(admin, themeId, liveId), selection)
+    const query = translationSelection(meta.locales, meta.markets)
+    const {aliases} = query
+    const ids = await themeResourceIds(admin, themeId, liveId)
+    const nodes = await this.withProgress('Fetching translations', resourceQueryCount(ids.length, query), (tick) =>
+      getResources(admin, ids, query, tick),
+    )
 
     // A resource's translations can include keys owned by a sibling resource (e.g. "product" also
     // returns "section.product.classic.json…" keys), so only the resource whose content has the key writes it.
