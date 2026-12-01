@@ -133,10 +133,12 @@ Shopify doesn't document CLI plugins. What this plugin relies on, from reading C
   own copy of `@oclif/core`, is treated as a CLI bug: printed with a stack trace and reported to
   Shopify's Bugsnag. The plugin converts every failure to an `AbortError` (`type: 0`).
 - **Prompts:** the CLI's UI components (`renderAutocompletePrompt`, `renderConfirmationPrompt`…)
-  live in a bundle chunk `dist/ui-<hash>.js`, exported under their public names. The hash changes
-  per release, so the plugin finds the file by pattern and checks its exports. Core theme commands
-  build their picker with `renderAutocompletePrompt({message, choices: [{label, value, group}]})`.
-  If a future CLI moves it, the plugin falls back to requiring `--theme` / `--live`.
+  live in a bundle chunk (currently `dist/ui-<hash>.js`), exported under their public names. Nothing
+  is hardcoded: the plugin tries chunks named `ui-*.js` first, then scans every chunk in `dist/` for
+  one exporting both `renderAutocompletePrompt` and `renderConfirmationPrompt` (~70 ms), and
+  verifies the exports after importing. Core theme commands build their picker with
+  `renderAutocompletePrompt({message, choices: [{label, value, group}]})`. If no chunk qualifies,
+  the plugin falls back to requiring `--theme` / `--live`.
 - **Telemetry:** the CLI's prerun/postrun hooks run for plugin commands too, so Shopify's usage
   analytics see the command name, like any core command.
 - When linked for development, the CLI warns that the plugin "is a linked ESM module and cannot be
