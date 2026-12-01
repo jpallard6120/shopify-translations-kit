@@ -131,6 +131,20 @@ export async function getTheme(admin: AdminClient, themeId: string): Promise<The
   return data.theme
 }
 
+export async function listThemes(admin: AdminClient): Promise<Theme[]> {
+  const themes: Theme[] = []
+  let after: string | null = null
+  do {
+    const data: {themes: {nodes: Theme[]; pageInfo: {hasNextPage: boolean; endCursor: string}}} = await admin.query(
+      'query($after: String) { themes(first: 250, after: $after) { nodes { id name role } pageInfo { hasNextPage endCursor } } }',
+      {after},
+    )
+    themes.push(...data.themes.nodes)
+    after = data.themes.pageInfo.hasNextPage ? data.themes.pageInfo.endCursor : null
+  } while (after)
+  return themes
+}
+
 /** GraphQL selection for a resource with one translations alias per locale (and per market). */
 export function translationSelection(locales: string[], markets: Market[] = []): {aliases: TranslationAlias[]; selection: string} {
   const safe = (s: string) => s.replace(/\W/g, '_')

@@ -5,7 +5,6 @@ import {
   fileForResource,
   getResources,
   getShopMeta,
-  getTheme,
   themeNumericId,
   themeResourceIds,
   translationSelection,
@@ -21,14 +20,22 @@ Each translations/<locale>/ folder is rewritten entirely, so translations remove
 
   static examples = [
     '<%= config.bin %> <%= command.id %> --store my-shop',
+    '<%= config.bin %> <%= command.id %> --store my-shop --live',
     '<%= config.bin %> <%= command.id %> --store my-shop --theme 123456789 --path ./my-theme',
   ]
 
   static flags = {
     theme: Flags.string({
       char: 't',
-      description: 'Theme ID to pull from. Defaults to the published theme.',
+      description: 'Theme ID to pull from. Without --theme or --live, you pick from a list of the store’s themes.',
       env: 'SHOPIFY_FLAG_THEME_ID',
+      exclusive: ['live'],
+    }),
+    live: Flags.boolean({
+      char: 'l',
+      description: 'Pull from the live (published) theme.',
+      env: 'SHOPIFY_FLAG_LIVE',
+      default: false,
     }),
   }
 
@@ -39,10 +46,9 @@ Each translations/<locale>/ folder is rewritten entirely, so translations remove
 
     const meta = await getShopMeta(admin)
     const liveId = themeNumericId(meta.liveTheme.id)
-    const themeId = flags.theme ?? liveId
-    if (!/^\d+$/.test(themeId)) this.abort(`Invalid theme ID: ${themeId}`)
     if (meta.locales.length === 0) this.abort('The store has no secondary languages; there is nothing to pull.')
-    const theme = await getTheme(admin, themeId)
+    const theme = await this.selectTheme({theme: flags.theme, live: flags.live, liveTheme: meta.liveTheme, header: 'Select a theme to pull translations from'})
+    const themeId = themeNumericId(theme.id)
     this.log(`Pulling from "${theme.name}" (#${themeId}, ${theme.role}); ${meta.primaryLocale} → ${meta.locales.join(', ')}`)
 
     const {aliases, selection} = translationSelection(meta.locales, meta.markets)

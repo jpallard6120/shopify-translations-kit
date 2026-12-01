@@ -3,8 +3,8 @@
 A Shopify CLI plugin that keeps theme translations in version control and copies them between themes.
 
 ```sh
-shopify theme translations pull --store my-shop                    # theme → translations/
-shopify theme translations push --store my-shop --theme 123        # dry run
+shopify theme translations pull --store my-shop                    # pick a theme → translations/
+shopify theme translations push --store my-shop                    # pick a theme, dry run
 shopify theme translations push --store my-shop --theme 123 --apply
 ```
 
@@ -39,18 +39,24 @@ shopify store auth --store my-shop.myshopify.com \
 
 ## Commands
 
-Run from your theme folder, or pass `--path`. `--store` / `--theme` / `--path` also read
-`SHOPIFY_FLAG_STORE` / `SHOPIFY_FLAG_THEME_ID` / `SHOPIFY_FLAG_PATH`, like the core theme commands.
+Run from your theme folder, or pass `--path`. Flags mirror the core theme commands, including
+their env vars: `--store` (`SHOPIFY_FLAG_STORE`), `--theme` (`SHOPIFY_FLAG_THEME_ID`), `--live`
+(`SHOPIFY_FLAG_LIVE`), `--allow-live` (`SHOPIFY_FLAG_ALLOW_LIVE`), `--path` (`SHOPIFY_FLAG_PATH`).
 
-### `shopify theme translations pull [--theme <id>]`
+**Choosing a theme:** `--theme <id>`, or `--live` for the published theme. With neither, you pick
+from the store's themes in the CLI's own searchable list (grouped by role, like `shopify theme pull`).
+Without a terminal (CI, pipes), one of the flags is required.
 
-Snapshots a theme's translations (default: the published theme) into `translations/<locale>/`.
-Read-only on the store. Each locale folder is rewritten entirely, so translations removed in the
-admin show up as deletions in `git diff`.
+### `shopify theme translations pull [--theme <id> | --live]`
 
-### `shopify theme translations push --theme <id> [--apply] [--skip-outdated]`
+Snapshots a theme's translations into `translations/<locale>/`. Read-only on the store. Each locale
+folder is rewritten entirely, so translations removed in the admin show up as deletions in `git diff`.
 
-Registers the repo's translations on a theme. **Dry run unless `--apply`.** An entry is written
+### `shopify theme translations push [--theme <id> | --live] [--apply] [--skip-outdated] [--allow-live]`
+
+Registers the repo's translations on a theme. **Dry run unless `--apply`.** Writing to the live
+theme asks for confirmation after showing the plan (or requires `--allow-live` without a terminal).
+An entry is written
 only when the target theme has the same key **and** the same source text. Everything else is
 reported, and nothing on the target is ever deleted:
 
@@ -126,6 +132,11 @@ Shopify doesn't document CLI plugins. What this plugin relies on, from reading C
   (`0` Abort, `1` AbortSilent, `2` Bug). Anything else, including oclif `CLIError`s from a plugin's
   own copy of `@oclif/core`, is treated as a CLI bug: printed with a stack trace and reported to
   Shopify's Bugsnag. The plugin converts every failure to an `AbortError` (`type: 0`).
+- **Prompts:** the CLI's UI components (`renderAutocompletePrompt`, `renderConfirmationPrompt`…)
+  live in a bundle chunk `dist/ui-<hash>.js`, exported under their public names. The hash changes
+  per release, so the plugin finds the file by pattern and checks its exports. Core theme commands
+  build their picker with `renderAutocompletePrompt({message, choices: [{label, value, group}]})`.
+  If a future CLI moves it, the plugin falls back to requiring `--theme` / `--live`.
 - **Telemetry:** the CLI's prerun/postrun hooks run for plugin commands too, so Shopify's usage
   analytics see the command name, like any core command.
 - When linked for development, the CLI warns that the plugin "is a linked ESM module and cannot be

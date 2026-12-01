@@ -4,7 +4,6 @@ import {type RepoEntry, readLocale, repoLocales} from '../../../lib/files.js'
 import {
   getResources,
   getShopMeta,
-  getTheme,
   themeNumericId,
   themeResourceIds,
   translationSelection,
@@ -28,6 +27,7 @@ export default class Push extends TranslationsCommand {
 Typical use: after creating a theme from a GitHub branch (which starts without these translations), push the repo's translations to it before publishing.`
 
   static examples = [
+    '<%= config.bin %> <%= command.id %> --store my-shop',
     '<%= config.bin %> <%= command.id %> --store my-shop --theme 123456789',
     '<%= config.bin %> <%= command.id %> --store my-shop --theme 123456789 --apply',
   ]
@@ -35,9 +35,21 @@ Typical use: after creating a theme from a GitHub branch (which starts without t
   static flags = {
     theme: Flags.string({
       char: 't',
-      description: 'Theme ID to write translations to.',
+      description: 'Theme ID to write translations to. Without --theme or --live, you pick from a list of the store’s themes.',
       env: 'SHOPIFY_FLAG_THEME_ID',
-      required: true,
+      exclusive: ['live'],
+    }),
+    live: Flags.boolean({
+      char: 'l',
+      description: 'Write to the live (published) theme.',
+      env: 'SHOPIFY_FLAG_LIVE',
+      default: false,
+    }),
+    'allow-live': Flags.boolean({
+      char: 'a',
+      description: 'Allow writing to the live theme without a confirmation prompt (required when not interactive).',
+      env: 'SHOPIFY_FLAG_ALLOW_LIVE',
+      default: false,
     }),
     apply: Flags.boolean({
       description: 'Write the translations. Without it, only reports what would be written.',
@@ -52,13 +64,13 @@ Typical use: after creating a theme from a GitHub branch (which starts without t
   async run(): Promise<void> {
     const {flags} = await this.parse(Push)
     const root = this.resolvePath(flags.path)
-    if (!/^\d+$/.test(flags.theme)) this.abort(`Invalid theme ID: ${flags.theme}`)
     const admin = this.createAdmin(flags.store, flags['api-version'])
 
     const meta = await getShopMeta(admin)
     const liveId = themeNumericId(meta.liveTheme.id)
-    const target = await getTheme(admin, flags.theme)
-    this.log(`${flags.apply ? 'APPLY' : 'DRY RUN'} → "${target.name}" (#${flags.theme}, ${target.role})`)
+    const target = await this.selectTheme({theme: flags.theme, live: flags.live, liveTheme: meta.liveTheme, header: 'Select a theme to push translations to'})
+    const targetId = themeNumericId(target.id)
+    this.log(`${flags.apply ? 'APPLY' : 'DRY RUN'} → "${target.name}" (#${targetId}, ${target.role})`)
 
     const locales: string[] = []
     const repo: RepoEntry[] = []
@@ -74,7 +86,7 @@ Typical use: after creating a theme from a GitHub branch (which starts without t
 
     const {aliases, selection} = translationSelection(locales)
     const index = new Map<string, TargetKey>()
-    for (const node of await getResources(admin, await themeResourceIds(admin, flags.theme, liveId), selection)) {
+    for (const node of await getResources(admin, await themeResourceIds(admin, targetId, liveId), selection)) {
       for (const c of node.translatableContent) {
         index.set(c.key, {resourceId: node.resourceId, value: c.value, digest: c.digest, existing: {}})
       }
@@ -117,6 +129,11 @@ Typical use: after creating a theme from a GitHub branch (which starts without t
       this.log('Dry run: nothing written. Re-run with --apply to register the translations above.')
       return
     }
+    if (toWrite.length === 0) {
+      this.log('Nothing to write.')
+      return
+    }
+    await this.confirmLiveWrite(target, flags['allow-live'])
 
     const byResource = new Map<string, {locale: string; key: string; value: string; translatableContentDigest: string}[]>()
     for (const i of toWrite) {
