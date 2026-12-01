@@ -1,0 +1,101 @@
+import {Flags} from '@oclif/core'
+import {TranslationsCommand} from '../../../lib/base-command.js'
+import {type Entry, type LocaleFiles, writeLocale} from '../../../lib/files.js'
+import {
+  fileForResource,
+  getResources,
+  getShopMeta,
+  getTheme,
+  themeNumericId,
+  themeResourceIds,
+  translationSelection,
+  translationsOf,
+} from '../../../lib/resources.js'
+
+export default class Pull extends TranslationsCommand {
+  static summary = "Snapshot a theme's translations into translations/<locale>/."
+
+  static description = `Saves the translations Shopify stores per theme — section and block content in JSON templates, section groups, shared sections and theme settings — as JSON files that mirror the theme layout. Locale files (locales/*.json) aren't included; they're already theme files.
+
+Each translations/<locale>/ folder is rewritten entirely, so translations removed in the admin show up as deletions in git. Read-only on the store.`
+
+  static examples = [
+    '<%= config.bin %> <%= command.id %> --store my-shop',
+    '<%= config.bin %> <%= command.id %> --store my-shop --theme 123456789 --path ./my-theme',
+  ]
+
+  static flags = {
+    theme: Flags.string({
+      char: 't',
+      description: 'Theme ID to pull from. Defaults to the published theme.',
+      env: 'SHOPIFY_FLAG_THEME_ID',
+    }),
+  }
+
+  async run(): Promise<void> {
+    const {flags} = await this.parse(Pull)
+    const root = this.resolvePath(flags.path)
+    const admin = this.createAdmin(flags.store, flags['api-version'])
+
+    const meta = await getShopMeta(admin)
+    const liveId = themeNumericId(meta.liveTheme.id)
+    const themeId = flags.theme ?? liveId
+    if (!/^\d+$/.test(themeId)) this.abort(`Invalid theme ID: ${themeId}`)
+    if (meta.locales.length === 0) this.abort('The store has no secondary languages; there is nothing to pull.')
+    const theme = await getTheme(admin, themeId)
+    this.log(`Pulling from "${theme.name}" (#${themeId}, ${theme.role}); ${meta.primaryLocale} → ${meta.locales.join(', ')}`)
+
+    const {aliases, selection} = translationSelection(meta.locales, meta.markets)
+    const nodes = await getResources(admin, await themeResourceIds(admin, themeId, liveId), selection)
+
+    // A resource's translations can include keys owned by a sibling resource (e.g. "product" also
+    // returns "section.product.classic.json…" keys), so only the resource whose content has the key writes it.
+    const allSourceKeys = new Set(nodes.flatMap((n) => n.translatableContent.map((c) => c.key)))
+    const files: Record<string, LocaleFiles> = {}
+    const orphans = new Set<string>()
+    const marketSpecific: string[] = []
+    const outdated: Record<string, number> = {}
+
+    for (const node of nodes) {
+      if (!node.resourceId.includes(themeId)) this.abort(`Unexpected resource from another theme: ${node.resourceId}`)
+      const source = new Map(node.translatableContent.map((c) => [c.key, c.value]))
+      const file = fileForResource(node.resourceId)
+      for (const {alias, market} of aliases) {
+        for (const t of translationsOf(node, alias)) {
+          if (market) {
+            marketSpecific.push(`${market.handle} ${t.locale} ${t.key}`)
+            continue
+          }
+          if (!source.has(t.key)) {
+            if (!allSourceKeys.has(t.key)) orphans.add(t.key)
+            continue
+          }
+          const entry: Entry = {[meta.primaryLocale]: source.get(t.key), [t.locale]: t.value}
+          if (t.outdated) {
+            entry.outdated = true
+            outdated[t.locale] = (outdated[t.locale] ?? 0) + 1
+          }
+          ;((files[t.locale] ??= {})[file] ??= {})[t.key] = entry
+        }
+      }
+    }
+
+    if (orphans.size > 0) {
+      this.warn(`${orphans.size} translations point at content that no longer exists on the theme (not saved):\n${[...orphans].join('\n')}`)
+    }
+    if (marketSpecific.length > 0) {
+      // The file format has no place for market overrides yet; refuse rather than drop them silently.
+      this.abort(
+        `Found ${marketSpecific.length} market-specific translations, which this format doesn't store yet. Nothing was written.\n${marketSpecific.slice(0, 20).join('\n')}`,
+      )
+    }
+
+    for (const locale of meta.locales) {
+      const localeFiles = files[locale] ?? {}
+      const written = writeLocale(root, locale, localeFiles)
+      for (const path of written) this.log(`  ${path}`)
+      const count = Object.values(localeFiles).reduce((sum, entries) => sum + Object.keys(entries).length, 0)
+      this.log(`${locale}: ${count} translations (${outdated[locale] ?? 0} outdated) in ${written.length} files`)
+    }
+  }
+}

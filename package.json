@@ -1,0 +1,36 @@
+{
+  "name": "shopify-translations-kit",
+  "version": "0.1.0",
+  "description": "Shopify CLI plugin: version-control theme translations and copy them between themes",
+  "type": "module",
+  "license": "UNLICENSED",
+  "private": true,
+  "engines": {
+    "node": ">=22"
+  },
+  "files": [
+    "dist",
+    "oclif.manifest.json"
+  ],
+  "scripts": {
+    "build": "tsc -p .",
+    "dev": "tsc -p . --watch",
+    "typecheck": "tsc -p . --noEmit"
+  },
+  "oclif": {
+    "commands": "./dist/commands",
+    "topicSeparator": " ",
+    "topics": {
+      "theme:translations": {
+        "description": "Version-control theme translations (sections, blocks, settings) and copy them between themes."
+      }
+    }
+  },
+  "dependencies": {
+    "@oclif/core": "4.8.3"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.0",
+    "typescript": "5.9.3"
+  }
+}
