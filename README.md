@@ -1,60 +1,118 @@
 # shopify-translations-kit
 
-A Shopify CLI plugin that keeps theme translations in version control and copies them between themes.
+A [Shopify CLI](https://shopify.dev/docs/api/shopify-cli) plugin that keeps your theme's translations
+in version control and copies them to any theme, so publishing a new theme doesn't wipe them.
 
 ```sh
-shopify theme translations pull --store my-shop                    # pick a theme → translations/
-shopify theme translations push --store my-shop                    # pick a theme, dry run
-shopify theme translations push --store my-shop --theme 123 --apply
+shopify theme translations pull     # pick a theme → translations/ in your repo
+shopify theme translations push     # pick a theme → see what would be written
+shopify theme translations push --theme 123456789 --apply
 ```
 
-## Why
+## The problem: translations are tied to a theme
 
-Shopify stores translations of **section and block content, section groups and theme settings**
-per theme ID, outside the theme files. Duplicating a theme in the admin copies them, but a theme
-created any other way starts with none: **Connect from GitHub**, `shopify theme push --unpublished`,
-a theme upload. When it's published, every translated section falls back to the default language.
+A translated Shopify theme stores its translations in two places:
 
-Locale files (`locales/*.json`) aren't affected; they're theme files and travel with the code.
+| What | Where it lives | Follows your code? |
+| --- | --- | --- |
+| Fixed theme strings ("Add to cart", "Sold out"…) | `locales/*.json`, in the theme files | ✅ Yes |
+| Text merchants type into sections and blocks (headings, rich text, buttons), header/footer groups, theme settings, app embeds | Shopify's database, **attached to one theme ID** | ❌ No |
 
-This plugin saves those per-theme translations under `translations/` in your theme repo, keyed so
-they apply to **any** theme with the same content.
+The second kind is what you edit in **Translate & Adapt**, or import as CSV. It belongs to a specific
+theme. Duplicating a theme in the admin copies it, but every other way of creating a theme starts
+with none:
+
+- **Add theme → Connect from GitHub** (the GitHub integration always creates a new theme)
+- `shopify theme push --unpublished`, or pushing to a theme created by the CLI
+- uploading a theme ZIP
+
+Nothing warns you. The new theme previews fine in the default language. Then you publish it, and
+every translated section on the storefront falls back to the default language. Your
+translations are still there, attached to the old, now unpublished theme.
+
+This makes Git-based workflows painful for multilingual stores: one theme per branch, blue/green
+deploys, or moving a store to a repo you control.
+
+### Shopify's position
+
+This has been reported repeatedly on the Shopify CLI repo and closed each time, because the fix
+belongs to other teams (Translate & Adapt, the GitHub integration):
+
+- [Shopify/cli#1562](https://github.com/Shopify/cli/issues/1562) (March 2023), *`theme push -u`
+  breaks translations from Translate & Adapt*. Closed by Shopify:
+  > "we expected Translate & Adapt translations to be connected to the store, although they are connected to a theme."
+  >
+  > "`theme push` ≠ duplicate, so it can not and should not be responsible for copy-pasting translations"
+- [Shopify/cli#3165](https://github.com/Shopify/cli/issues/3165) (December 2023), *theme translations
+  lost when pushing theme with Shopify GitHub integration*. Closed and locked in September 2024:
+  > "this issue was closed as won't do because this team can't actually fix this issue"
+  >
+  > "the CLI and the github integration are not the same tooling and are not owned by the same teams."
+- [Shopify/cli#4486](https://github.com/Shopify/cli/issues/4486) (September 2024), *theme
+  translations are lost when pulling / pushing between different themes*. Closed in March 2025:
+  > "that app has the limitation that it gets attached to the theme instance, so the new theme wouldn't really get the translations from the published one."
+  >
+  > "I'm closing this issue, as it can't be fixed at the CLI level."
+
+The workaround the community settled on is in
+[this Shopify Community thread](https://community.shopify.com/t/why-did-my-theme-update-erase-most-translations/192860?page=2):
+export a CSV per language, find-and-replace the old theme ID with the new one, and re-import. It's
+manual, per language, easy to get wrong, and leaves nothing in version control.
+
+## How this plugin fixes it
+
+The translations are attached to a theme ID, but their **keys aren't**. Shopify identifies each
+translatable field by a key built from the template, section ID, block ID and setting (for example
+`section.index.json.slideshow_x.title:…`). Two themes with the same content have the same keys and
+the same source text.
+
+So the plugin:
+
+1. **Pulls** a theme's translations into plain JSON files in your theme repo (`translations/<locale>/`),
+   mirroring the theme's own layout, **with no theme ID in them**.
+2. **Versions** them with Git, next to the templates they translate. Changes made in Translate &
+   Adapt show up as a normal diff.
+3. **Pushes** them onto any theme through the Admin API. Each translation is written only where the
+   target has the **same key and the same source text**, so nothing ends up on the wrong field.
+   Everything else is reported, and nothing is ever deleted.
+
+The usual flow when publishing a theme built from a branch:
+
+```sh
+shopify theme translations pull --live                   # snapshot what's live, commit it
+# connect the branch / push the new theme as usual, then:
+shopify theme translations push --theme <new-theme-id>   # dry run: check what will be written
+shopify theme translations push --theme <new-theme-id> --apply
+# preview the new theme in each language, then publish
+```
+
+It runs inside the Shopify CLI as `shopify theme translations …`, reuses your existing CLI login, and
+reads `shopify.theme.toml` like the core theme commands.
 
 ## Install
 
-Requires a Shopify CLI with `shopify store execute` (tested on 5.1.0) and Node 22+.
+Requirements: Node 22+ and a Shopify CLI that has `shopify store execute` (tested on 5.1.0).
 
 ```sh
-git clone <this repo> && cd shopify-translations-kit
+git clone <repo-url> shopify-translations-kit
+cd shopify-translations-kit
 npm install && npm run build
 shopify plugins link .
 ```
 
-Authenticate the store once (the plugin reuses this session; it never handles tokens itself):
+Then authenticate each store once. The plugin reuses this session through the CLI and never
+handles tokens itself:
 
 ```sh
 shopify store auth --store my-shop.myshopify.com \
   --scopes read_translations,write_translations,read_themes,read_locales,read_markets
 ```
 
-## Commands
+To remove it: `shopify plugins unlink shopify-translations-kit`.
 
-Run from your theme folder, or pass `--path`. Flags mirror the core theme commands, including
-their env vars: `--store` (`SHOPIFY_FLAG_STORE`), `--theme` (`SHOPIFY_FLAG_THEME_ID`), `--live`
-(`SHOPIFY_FLAG_LIVE`), `--allow-live` (`SHOPIFY_FLAG_ALLOW_LIVE`), `--path` (`SHOPIFY_FLAG_PATH`),
-`--environment` (`SHOPIFY_FLAG_ENVIRONMENT`).
+## Usage
 
-**`shopify.theme.toml` environments** work like core: `-e <name>` applies that environment's keys
-(`store`, `theme`, `live`, `path`…) to flags you didn't pass explicitly; without `-e`, an environment
-named `default` is used if present. Keys the plugin doesn't have (`live-reload`, `ignore`…) are
-ignored. The file is searched from `--path` upward.
-
-**Store fallback:** with no `--store` and none from an environment, the plugin uses the store core
-theme commands remember from your last `shopify theme … --store` (read-only).
-
-**Choosing a theme:** `--theme <id>`, or `--live` for the published theme. With neither, you pick
-from the store's themes in the CLI's own searchable list (grouped by role, like `shopify theme pull`).
-Without a terminal (CI, pipes), one of the flags is required.
+Run the commands from your theme folder, or pass `--path`.
 
 ### `shopify theme translations pull [--theme <id> | --live]`
 
@@ -63,11 +121,11 @@ folder is rewritten entirely, so translations removed in the admin show up as de
 
 ### `shopify theme translations push [--theme <id> | --live] [--apply] [--skip-outdated] [--allow-live]`
 
-Registers the repo's translations on a theme. **Dry run unless `--apply`.** Writing to the live
-theme asks for confirmation after showing the plan (or requires `--allow-live` without a terminal).
-An entry is written
-only when the target theme has the same key **and** the same source text. Everything else is
-reported, and nothing on the target is ever deleted:
+Registers the repo's translations on a theme. **Dry run unless `--apply`.** Writing to the live theme
+asks for confirmation after showing the plan (or requires `--allow-live` without a terminal).
+
+An entry is written only when the target theme has the same key **and** the same source text.
+Everything else is reported, and nothing on the target is ever deleted:
 
 | Status | Meaning |
 | --- | --- |
@@ -76,6 +134,30 @@ reported, and nothing on the target is ever deleted:
 | `skippedOutdated` | Flagged outdated and `--skip-outdated` was passed |
 | `missingKey` | The template/section/block doesn't exist on the target |
 | `sourceChanged` | The source text differs on the target; the translation needs review |
+
+### Choosing the store and theme
+
+Flags mirror the core theme commands, env vars included:
+
+| Flag | Env var | |
+| --- | --- | --- |
+| `-s, --store` | `SHOPIFY_FLAG_STORE` | `my-shop` or `my-shop.myshopify.com` |
+| `-t, --theme` | `SHOPIFY_FLAG_THEME_ID` | Theme ID |
+| `-l, --live` | `SHOPIFY_FLAG_LIVE` | Use the published theme |
+| `-e, --environment` | `SHOPIFY_FLAG_ENVIRONMENT` | Environment from `shopify.theme.toml` |
+| `--path` | `SHOPIFY_FLAG_PATH` | Theme folder (default: current folder) |
+| `-a, --allow-live` | `SHOPIFY_FLAG_ALLOW_LIVE` | `push` only: write to the live theme without a prompt |
+
+- **Theme:** `--theme <id>`, or `--live` for the published theme. With neither, you pick from the
+  store's themes in the CLI's own searchable list, grouped by role, as in `shopify theme pull`.
+  Without a terminal (CI, pipes), one of the flags is required.
+- **`shopify.theme.toml` environments** work like in core: `-e <name>` applies that environment's
+  keys (`store`, `theme`, `live`, `path`…) to flags you didn't pass explicitly. Without `-e`, an
+  environment named `default` is used if there is one. Keys the plugin doesn't use (`live-reload`,
+  `ignore`…) are ignored. The file is searched from `--path` upward.
+- **Store fallback:** with no `--store` and none from an environment, the plugin uses the store
+  that core theme commands remember from your last `shopify theme … --store`. It only reads that
+  value.
 
 ## File format
 
@@ -90,70 +172,84 @@ reported, and nothing on the target is ever deleted:
 | `config/app_embeds.json` | App embeds |
 
 Each file maps Shopify's translation key to the source text, the translation and, when Shopify
-flags it, `outdated` (the source changed after it was translated):
+flags it, `outdated` (the source text changed after it was translated):
 
 ```json
 {
-  "section.index.json.16630230569c7e0b92.title:1wwxhrwnu9cm9": {
-    "fr": "Inscrivez-vous à notre infolettre!",
-    "en": "Sign up to our newsletter",
+  "section.index.json.newsletter_aB3dE9.title:1x2y3z4w5v6u": {
+    "fr": "Abonnez-vous à l’infolettre",
+    "en": "Subscribe to our newsletter",
     "outdated": true
   }
 }
 ```
 
-Keys come from Shopify; don't invent them. A renamed template, section or block gets new keys.
-Files contain no theme ID, so the same files apply to any theme.
+- Keys come from Shopify; don't invent them. Renaming a template, section or block gives it new keys.
+- Files contain no theme ID, so the same files apply to any theme.
+- `outdated` entries are kept so you can find them (`grep -rl '"outdated"' translations/`) and
+  review them.
+- `locales/*.json` isn't touched. Those strings are already theme files.
 
-## Typical flows
+## Typical workflows
 
-- **After edits in Translate & Adapt:** `pull`, review the diff, commit.
-- **New theme from a GitHub branch:** make sure its content matches (same section/block IDs and
-  source text), then `push --theme <newId>`, then `--apply`, then check the preview in each
-  language before publishing.
-- **Branch per theme:** translations live next to the content they translate, on the same branch.
-  A seasonal theme on its own branch carries its own `translations/`.
+- **After the merchant edits translations in Translate & Adapt:** `pull`, review the diff, commit.
+  Do it alongside your usual "pull the live theme's JSON" routine.
+- **Publishing a theme created from a branch:** first make sure its content matches (same section and
+  block IDs, same source text). Then `push --theme <id>`, check the dry run, `--apply`, and preview
+  each language before publishing.
+- **One branch per theme:** translations live next to the content they translate, on the same
+  branch. A seasonal theme on its own branch carries its own `translations/`.
 
 ## Limits
 
-- Market-specific translations aren't stored; `pull` stops (writes nothing) if it finds any.
-- Pushing a translation flagged `outdated` makes the target treat it as current; the flag stays
+- **Market-specific translations** (overrides for a single market) aren't stored yet. `pull` stops
+  without writing anything if it finds any.
+- **Outdated translations:** pushing one makes the target theme treat it as current. The flag stays
   in the repo.
-- Theme settings categories and app embeds are located through the published theme, so they're
-  found on another theme only if they also exist on the published one.
+- **Theme settings categories and app embeds** are located through the published theme. On another
+  theme, they're found only if the published theme has them too.
+- **Unofficial:** this relies on undocumented Shopify CLI behaviour (see below). A CLI update could
+  require a plugin update.
 
-## How the plugin works (Shopify CLI internals)
+## Development
 
-Shopify doesn't document CLI plugins. What this plugin relies on, from reading CLI 5.1.0:
+```sh
+npm run dev      # recompile on save (tsc --watch)
+npm run build    # one-off build
+```
+
+The CLI runs the compiled `dist/`, so rebuild after changes. There's no need to relink: `shopify
+plugins link` only records the folder path, and commands are discovered from `dist/commands/` on
+each run. Relink only if you move the folder or rename the package. While linked, the CLI prints
+a harmless warning that the plugin "is a linked ESM module and cannot be auto-transpiled".
+
+## How it works (Shopify CLI internals)
+
+Shopify doesn't document CLI plugins. This is what the plugin relies on, from reading CLI 5.1.0:
 
 - **The CLI is a bundled oclif app** (`@oclif/core` 4.8.3 with `@oclif/plugin-plugins`). A plugin is
-  a normal oclif package; `shopify plugins link|install` loads it. The only filter is a
-  deny-list of plugins already built in (`@shopify/app`, `@shopify/plugin-cloudflare`).
+  a normal oclif package that `shopify plugins link|install` loads. The only filter is a deny-list
+  of plugins that are already built in (`@shopify/app`, `@shopify/plugin-cloudflare`).
 - **Commands can join core topics:** `dist/commands/theme/translations/pull.js` becomes
   `shopify theme translations pull` and shows in `shopify theme --help`.
-- **Admin API access** goes through the host's own `store:execute` command, loaded with
-  `config.findCommand('store:execute').load()` and run in-process. Running the class directly
-  (not `config.runCommand`) avoids firing the CLI's analytics hooks once per internal query.
-- **`store execute` calls `process.exit` on failure** (via oclif's error handling). The plugin
+- **Admin API access** goes through the CLI's own `store:execute` command, loaded with
+  `config.findCommand('store:execute').load()` and run in-process. Running the class directly,
+  rather than through `config.runCommand`, avoids firing the CLI's analytics hooks once per query.
+- **`store execute` calls `process.exit` on failure**, through oclif's error handling. The plugin
   intercepts `process.exit` and buffers output during each call, then turns the JSON error it
   printed into a readable message.
-- **Errors:** the CLI's handler duck-types its fatal errors by an own `type` property
-  (`0` Abort, `1` AbortSilent, `2` Bug). Anything else, including oclif `CLIError`s from a plugin's
-  own copy of `@oclif/core`, is treated as a CLI bug: printed with a stack trace and reported to
-  Shopify's Bugsnag. The plugin converts every failure to an `AbortError` (`type: 0`).
-- **Prompts:** the CLI's UI components (`renderAutocompletePrompt`, `renderConfirmationPrompt`…)
-  live in a bundle chunk (currently `dist/ui-<hash>.js`), exported under their public names. Nothing
-  is hardcoded: the plugin tries chunks named `ui-*.js` first, then scans every chunk in `dist/` for
-  one exporting both `renderAutocompletePrompt` and `renderConfirmationPrompt` (~70 ms), and
-  verifies the exports after importing. Core theme commands build their picker with
-  `renderAutocompletePrompt({message, choices: [{label, value, group}]})`. If no chunk qualifies,
-  the plugin falls back to requiring `--theme` / `--live`.
-- **Environments and the remembered store** aren't available to plugins: they're implemented in
-  cli-kit's base `Command` (`resultWithEnvironment`) and the theme command base, which a plugin
-  doesn't extend. The plugin reimplements the same rules (explicit flags and `SHOPIFY_FLAG_*` win;
-  `default` environment when no `-e`; boolean keys can only be `true`) and reads the remembered
-  store from the CLI's `shopify-cli-theme-conf` settings (`themeStore`). It never writes there.
-- **Telemetry:** the CLI's prerun/postrun hooks run for plugin commands too, so Shopify's usage
-  analytics see the command name, like any core command.
-- When linked for development, the CLI warns that the plugin "is a linked ESM module and cannot be
-  auto-transpiled"; it runs the compiled `dist/`. Rebuild after changes (`npm run dev` watches).
+- **Errors:** the CLI's handler recognizes its own fatal errors by duck typing, on an own `type`
+  property (`0` Abort, `1` AbortSilent, `2` Bug). Anything else is treated as a CLI bug: printed with a
+  stack trace and reported to Shopify's Bugsnag. That includes oclif `CLIError`s from a plugin's own
+  copy of `@oclif/core`. The plugin turns every failure into an `AbortError` (`type: 0`).
+- **Prompts:** the CLI's UI components (`renderAutocompletePrompt`, `renderConfirmationPrompt`…) live
+  in a bundle chunk (currently `dist/ui-<hash>.js`), exported under their public names. Nothing is
+  hardcoded. The plugin tries chunks named `ui-*.js` first, then scans every chunk in `dist/` for one
+  exporting both prompts (about 70 ms), and checks the exports after importing. If no chunk
+  qualifies, it falls back to requiring `--theme` or `--live`.
+- **Environments and the remembered store** aren't available to plugins. They're implemented in
+  cli-kit's base `Command` and the theme command base, which a plugin doesn't extend. The plugin
+  reimplements the same rules and reads the remembered store from the CLI's `shopify-cli-theme-conf`
+  settings (`themeStore`). It never writes there.
+- **Telemetry:** the CLI's prerun and postrun hooks also run for plugin commands, so Shopify's usage
+  analytics see the command name, as for any core command.
