@@ -220,6 +220,44 @@ Each file maps Shopify's key to the source text, the translation and, when Shopi
 - `outdated` entries are kept so you can find them (`grep -rl '"outdated"' translations/`) and
   review them.
 
+### Several languages
+
+Each secondary language gets its own folder, like `locales/` has one file per language. An entry
+holds the default-language source text and **that folder's language only**. With French as the
+default language, translated into English and Spanish:
+
+`translations/en/templates/index.json`
+
+```json
+{
+  "section.index.json.newsletter_aB3dE9.title:1x2y3z4w5v6u": {
+    "fr": "Abonnez-vous à l’infolettre",
+    "en": "Subscribe to our newsletter",
+    "outdated": true
+  }
+}
+```
+
+`translations/es/templates/index.json`
+
+```json
+{
+  "section.index.json.newsletter_aB3dE9.title:1x2y3z4w5v6u": {
+    "fr": "Abonnez-vous à l’infolettre",
+    "es": "Suscríbete a nuestro boletín"
+  }
+}
+```
+
+- **The source text is repeated in each language's file.** `push` uses it to check, language by
+  language, that the target theme still has the same source text.
+- **`outdated` is per language,** as in Shopify. Above, the English translation is outdated and
+  the Spanish one isn't.
+- **A file only exists where there are translations.** A section translated into English but not
+  Spanish appears under `en/` only.
+- **Diffs follow languages.** A Spanish fix only touches `es/`. A change to the source text shows
+  up in every language that translates that field.
+
 ## Typical workflows
 
 - **After the merchant edits content translations in Translate & Adapt:** `pull`, review the diff,
