@@ -328,6 +328,14 @@ This makes untranslated content easy to find (`grep -rn '": null' translations/`
 translate new sections directly in the repo and `push` them, without opening Translate & Adapt.
 Entries left at `null` are skipped by `push`.
 
+### Listing outdated translations
+
+A translation is outdated when its source text changed after it was translated. Today you can only
+find these by searching the files (`grep -rl '"outdated"' translations/`).
+
+Planned: a flag (for example `--outdated`) that lists outdated translations, so they're easy to
+review and send to a translator. The output format is still to be decided.
+
 ## Development
 
 ```sh
