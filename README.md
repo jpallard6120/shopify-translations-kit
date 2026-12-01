@@ -269,6 +269,27 @@ example, in `translations/en/` for a store whose default language is French:
 }
 ```
 
+### Default-language text for untranslated content
+
+Today, `pull` only writes entries that already have a translation. Content that was never
+translated doesn't appear in `translations/`, so the repo can't show what's missing.
+
+Planned: `pull` also writes every translatable text field in the default language, with the
+translation set to `null` until someone fills it in:
+
+```json
+{
+  "section.index.json.hero_Xy12Ab.heading:7k3m9p2q1r0s": {
+    "fr": "Nouvelle collection",
+    "en": null
+  }
+}
+```
+
+This makes untranslated content easy to find (`grep -rn '": null' translations/`), and lets you
+translate new sections directly in the repo and `push` them, without opening Translate & Adapt.
+Entries left at `null` are skipped by `push`.
+
 ## Development
 
 ```sh
