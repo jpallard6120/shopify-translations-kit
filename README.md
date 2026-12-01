@@ -1,7 +1,8 @@
 # Translations Kit
 
-A [Shopify CLI](https://shopify.dev/docs/api/shopify-cli) plugin that keeps your theme's translations
-in version control and copies them to any theme, so publishing a new theme doesn't wipe them.
+A [Shopify CLI](https://shopify.dev/docs/api/shopify-cli) plugin that keeps your theme's **content
+translations** in version control and copies them to any theme, so publishing a new theme doesn't
+wipe them.
 
 ```sh
 shopify theme translations pull     # pick a theme → translations/ in your repo
@@ -9,26 +10,37 @@ shopify theme translations push     # pick a theme → see what would be written
 shopify theme translations push --theme 123456789 --apply
 ```
 
-## The problem: translations are tied to a theme
+## Two kinds of theme translations
 
-A translated Shopify theme stores its translations in two places:
+Shopify calls both of these "theme translations", but they're different things, stored in different
+places. This README calls them **locale strings** and **content translations**.
 
-| What | Where it lives | Follows your code? |
+| | **Locale strings** | **Content translations** |
 | --- | --- | --- |
-| Fixed theme strings ("Add to cart", "Sold out"…) | `locales/*.json`, in the theme files | ✅ Yes |
-| Text merchants type into sections and blocks (headings, rich text, buttons), header/footer groups, theme settings, app embeds | Shopify's database, **attached to one theme ID** | ❌ No |
+| What | The theme's own interface text: "Add to cart", "Sold out", form labels… | Translations of what merchants type into the theme editor: headings, rich text, buttons, header and footer, theme settings, app embeds |
+| Written by | The theme developer, in code | The merchant, in the theme editor |
+| Stored in | `locales/*.json`, in the theme files | Shopify's database, **attached to one theme ID** |
+| Identified by | Translation keys (`products.product.add_to_cart`), read with the `t` filter | Keys Shopify generates from the template, section, block and setting (`section.index.json.<section>.<setting>:…`) |
+| In the Admin API | `ONLINE_STORE_THEME_LOCALE_CONTENT` | `ONLINE_STORE_THEME_JSON_TEMPLATE`, `_SECTION_GROUP`, `_SETTINGS_DATA_SECTIONS`, `_SETTINGS_CATEGORY`, `_APP_EMBED` |
+| Moves with your code | ✅ Yes, they're theme files | ❌ **No**: see below |
 
-The second kind is what you edit in **Translate & Adapt**, or import as CSV. It belongs to a specific
-theme. Duplicating a theme in the admin copies it, but every other way of creating a theme starts
-with none:
+**This plugin manages content translations.** Locale strings already live in your repo and need
+nothing extra.
+
+## The problem: content translations are tied to a theme
+
+Content translations are what you edit in **Translate & Adapt**, or import as CSV. They belong to
+one specific theme. Duplicating a theme in the admin copies them, but every other way of creating
+a theme starts with none:
 
 - **Add theme → Connect from GitHub** (the GitHub integration always creates a new theme)
 - `shopify theme push --unpublished`, or pushing to a theme created by the CLI
 - uploading a theme ZIP
 
 Nothing warns you. The new theme previews fine in the default language. Then you publish it, and
-every translated section on the storefront falls back to the default language. Your
-translations are still there, attached to the old, now unpublished theme.
+every translated section on the storefront falls back to the default language. Locale strings
+still work, which makes it easy to miss: the buttons are translated, but the content around them
+isn't. The content translations are still there, attached to the old, now unpublished theme.
 
 This makes Git-based workflows painful for multilingual stores: one theme per branch, blue/green
 deploys, or moving a store to a repo you control.
@@ -61,15 +73,15 @@ manual, per language, easy to get wrong, and leaves nothing in version control.
 
 ## How this plugin fixes it
 
-The translations are attached to a theme ID, but their **keys aren't**. Shopify identifies each
-translatable field by a key built from the template, section ID, block ID and setting (for example
-`section.index.json.slideshow_x.title:…`). Two themes with the same content have the same keys and
-the same source text.
+Content translations are attached to a theme ID, but their **keys aren't**. Shopify builds each key
+from the template, section ID, block ID and setting (for example `section.index.json.slideshow_x.title:…`).
+Two themes with the same content have the same keys and the same source text.
 
 So the plugin:
 
-1. **Pulls** a theme's translations into plain JSON files in your theme repo (`translations/<locale>/`),
-   mirroring the theme's own layout, **with no theme ID in them**.
+1. **Pulls** a theme's content translations into plain JSON files in your theme repo
+   (`translations/<locale>/`, next to `locales/`), mirroring the theme's own layout, **with no theme
+   ID in them**.
 2. **Versions** them with Git, next to the templates they translate. Changes made in Translate &
    Adapt show up as a normal diff.
 3. **Pushes** them onto any theme through the Admin API. Each translation is written only where the
@@ -118,13 +130,15 @@ is piped.
 
 ### `shopify theme translations pull [--theme <id> | --live]`
 
-Snapshots a theme's translations into `translations/<locale>/`. Read-only on the store. Each locale
-folder is rewritten entirely, so translations removed in the admin show up as deletions in `git diff`.
+Snapshots a theme's content translations into `translations/<locale>/`. Read-only on the store. Each
+locale folder is rewritten entirely, so translations removed in the admin show up as deletions in
+`git diff`.
 
 ### `shopify theme translations push [--theme <id> | --live] [--apply] [--skip-outdated] [--allow-live]`
 
-Registers the repo's translations on a theme. **Dry run unless `--apply`.** Writing to the live theme
-asks for confirmation after showing the plan (or requires `--allow-live` without a terminal).
+Registers the repo's content translations on a theme. **Dry run unless `--apply`.** Writing to the
+live theme asks for confirmation after showing the plan (or requires `--allow-live` without a
+terminal).
 
 An entry is written only when the target theme has the same key **and** the same source text.
 Everything else is reported, and nothing on the target is ever deleted:
@@ -163,7 +177,22 @@ Flags mirror the core theme commands, env vars included:
 
 ## File format
 
-`translations/<locale>/` mirrors the theme layout:
+Content translations go in `translations/<locale>/`, which mirrors the theme layout. Locale strings
+stay in `locales/`, untouched:
+
+```
+my-theme/
+├── locales/              ← locale strings (theme files, unchanged)
+│   ├── en.default.json
+│   └── fr.json
+├── templates/
+├── sections/
+└── translations/         ← content translations (managed by this plugin)
+    └── en/               ← one folder per secondary language
+        ├── templates/index.json
+        ├── sections/header-group.json
+        └── config/settings_data.json
+```
 
 | File | Shopify resource |
 | --- | --- |
@@ -173,8 +202,8 @@ Flags mirror the core theme commands, env vars included:
 | `config/settings_schema.json` | Theme settings (social links…) |
 | `config/app_embeds.json` | App embeds |
 
-Each file maps Shopify's translation key to the source text, the translation and, when Shopify
-flags it, `outdated` (the source text changed after it was translated):
+Each file maps Shopify's key to the source text, the translation and, when Shopify flags it,
+`outdated` (the source text changed after it was translated):
 
 ```json
 {
@@ -190,17 +219,16 @@ flags it, `outdated` (the source text changed after it was translated):
 - Files contain no theme ID, so the same files apply to any theme.
 - `outdated` entries are kept so you can find them (`grep -rl '"outdated"' translations/`) and
   review them.
-- `locales/*.json` isn't touched. Those strings are already theme files.
 
 ## Typical workflows
 
-- **After the merchant edits translations in Translate & Adapt:** `pull`, review the diff, commit.
-  Do it alongside your usual "pull the live theme's JSON" routine.
+- **After the merchant edits content translations in Translate & Adapt:** `pull`, review the diff,
+  commit. Do it alongside your usual "pull the live theme's JSON" routine.
 - **Publishing a theme created from a branch:** first make sure its content matches (same section and
   block IDs, same source text). Then `push --theme <id>`, check the dry run, `--apply`, and preview
   each language before publishing.
-- **One branch per theme:** translations live next to the content they translate, on the same
-  branch. A seasonal theme on its own branch carries its own `translations/`.
+- **One branch per theme:** content translations live next to the content they translate, on the
+  same branch. A seasonal theme on its own branch carries its own `translations/`.
 
 ## Limits
 

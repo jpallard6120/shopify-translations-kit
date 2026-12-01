@@ -21,11 +21,11 @@ interface TargetKey {
 type Planned = RepoEntry & {target: TargetKey}
 
 export default class Push extends TranslationsCommand {
-  static summary = 'Register translations from translations/<locale>/ on a theme.'
+  static summary = 'Register the content translations in translations/<locale>/ on a theme.'
 
   static description = `Dry run unless --apply. An entry is written only when the target theme has the same key AND the same source text; everything else is reported (missingKey: the section/block/template doesn't exist there; sourceChanged: the source text differs, so the translation needs review). Never deletes translations on the target.
 
-Typical use: after creating a theme from a GitHub branch (which starts without these translations), push the repo's translations to it before publishing.`
+Typical use: after creating a theme from a GitHub branch (which starts without content translations), push the repo's content translations to it before publishing. Locale strings (locales/*.json) aren't affected.`
 
   static examples = [
     '<%= config.bin %> <%= command.id %> --store my-shop',

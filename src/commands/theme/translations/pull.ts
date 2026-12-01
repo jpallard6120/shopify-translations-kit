@@ -13,9 +13,11 @@ import {
 } from '../../../lib/resources.js'
 
 export default class Pull extends TranslationsCommand {
-  static summary = "Snapshot a theme's translations into translations/<locale>/."
+  static summary = "Snapshot a theme's content translations into translations/<locale>/."
 
-  static description = `Saves the translations Shopify stores per theme — section and block content in JSON templates, section groups, shared sections and theme settings — as JSON files that mirror the theme layout. Locale files (locales/*.json) aren't included; they're already theme files.
+  static description = `Content translations are the translations of what merchants enter in the theme editor (section and block content in JSON templates, section groups, shared sections, theme settings, app embeds). Shopify stores them per theme, outside the theme files. This saves them as JSON files that mirror the theme layout.
+
+Locale strings (locales/*.json) aren't included; they're already theme files.
 
 Each translations/<locale>/ folder is rewritten entirely, so translations removed in the admin show up as deletions in git. Read-only on the store.`
 

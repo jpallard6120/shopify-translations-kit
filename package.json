@@ -1,7 +1,7 @@
 {
   "name": "shopify-translations-kit",
   "version": "0.1.0",
-  "description": "Shopify CLI plugin: version-control theme translations and copy them between themes",
+  "description": "Shopify CLI plugin: version-control theme content translations and copy them between themes",
   "type": "module",
   "license": "UNLICENSED",
   "private": true,
@@ -22,7 +22,7 @@
     "topicSeparator": " ",
     "topics": {
       "theme:translations": {
-        "description": "Version-control theme translations (sections, blocks, settings) and copy them between themes."
+        "description": "Version-control content translations (sections, blocks, settings; not locale strings) and copy them between themes."
       }
     }
   },
