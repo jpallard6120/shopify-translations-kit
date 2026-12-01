@@ -1,4 +1,4 @@
-# shopify-translations-kit
+# Translations Kit
 
 A [Shopify CLI](https://shopify.dev/docs/api/shopify-cli) plugin that keeps your theme's translations
 in version control and copies them to any theme, so publishing a new theme doesn't wipe them.
@@ -202,14 +202,42 @@ flags it, `outdated` (the source text changed after it was translated):
 
 ## Limits
 
-- **Market-specific translations** (overrides for a single market) aren't stored yet. `pull` stops
-  without writing anything if it finds any.
+- **Market adaptations aren't supported yet** (see [Planned](#planned)). `pull` stops without writing
+  anything if it finds any, so they're never silently dropped.
 - **Outdated translations:** pushing one makes the target theme treat it as current. The flag stays
   in the repo.
 - **Theme settings categories and app embeds** are located through the published theme. On another
   theme, they're found only if the published theme has them too.
 - **Unofficial:** this relies on undocumented Shopify CLI behaviour (see below). A CLI update could
   require a plugin update.
+
+## Planned
+
+### Market adaptations
+
+In Translate & Adapt, you can adapt a language for one market: for example, "Colour" for the UK
+market and "Color" everywhere else. Shopify stores these as separate translations attached to that
+market. The plugin doesn't handle them yet:
+
+- `pull` detects them, lists them, and stops without writing anything, because the file format has
+  no place for them.
+- `push` only writes translations that apply to every market.
+
+Stores with several markets but no adaptations work today.
+
+Planned support: each entry gets an optional `markets` field holding its adaptations, keyed by
+market handle. `pull` saves them there, and `push` registers them on the matching market. For
+example, in `translations/en/` for a store whose default language is French:
+
+```json
+{
+  "section.product.json.main.title:abc123": {
+    "fr": "Couleur",
+    "en": "Color",
+    "markets": { "uk": "Colour" }
+  }
+}
+```
 
 ## Development
 
