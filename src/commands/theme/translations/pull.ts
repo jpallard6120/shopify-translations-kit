@@ -1,6 +1,9 @@
 import {Flags} from '@oclif/core'
+import {mkdirSync, writeFileSync} from 'node:fs'
+import {dirname, join, relative} from 'node:path'
 import {TranslationsCommand} from '../../../lib/base-command.js'
-import {type Entry, type LocaleFiles, writeLocale} from '../../../lib/files.js'
+import {type Entry, type LocaleFiles, translationsDir, writeLocale} from '../../../lib/files.js'
+import {type OutdatedItem, buildOutdatedReport} from '../../../lib/outdated-report.js'
 import {
   fileForResource,
   getResources,
@@ -11,6 +14,8 @@ import {
   translationSelection,
   translationsOf,
 } from '../../../lib/resources.js'
+
+const OUTDATED_REPORT = 'outdated.md'
 
 export default class Pull extends TranslationsCommand {
   static summary = "Snapshot a theme's content translations into translations/<locale>/."
@@ -25,6 +30,7 @@ Each translations/<locale>/ folder is rewritten entirely, so translations remove
     '<%= config.bin %> <%= command.id %> --store my-shop',
     '<%= config.bin %> <%= command.id %> --store my-shop --live',
     '<%= config.bin %> <%= command.id %> --store my-shop --theme 123456789 --path ./my-theme',
+    '<%= config.bin %> <%= command.id %> --store my-shop --live --outdated',
   ]
 
   static flags = {
@@ -38,6 +44,10 @@ Each translations/<locale>/ folder is rewritten entirely, so translations remove
       char: 'l',
       description: 'Pull from the live (published) theme.',
       env: 'SHOPIFY_FLAG_LIVE',
+      default: false,
+    }),
+    outdated: Flags.boolean({
+      description: `Instead of updating translations/<locale>/, write a report of the theme's outdated translations (with Translate & Adapt links) to translations/${OUTDATED_REPORT}.`,
       default: false,
     }),
   }
@@ -68,6 +78,7 @@ Each translations/<locale>/ folder is rewritten entirely, so translations remove
     const orphans = new Set<string>()
     const marketSpecific: string[] = []
     const outdated: Record<string, number> = {}
+    const outdatedItems: OutdatedItem[] = []
 
     for (const node of nodes) {
       if (!node.resourceId.includes(themeId)) this.abort(`Unexpected resource from another theme: ${node.resourceId}`)
@@ -87,10 +98,28 @@ Each translations/<locale>/ folder is rewritten entirely, so translations remove
           if (t.outdated) {
             entry.outdated = true
             outdated[t.locale] = (outdated[t.locale] ?? 0) + 1
+            outdatedItems.push({locale: t.locale, resourceId: node.resourceId, file, key: t.key, source: source.get(t.key) ?? null, translation: t.value})
           }
           ;((files[t.locale] ??= {})[file] ??= {})[t.key] = entry
         }
       }
+    }
+
+    if (flags.outdated) {
+      const {shop} = await admin.query<{shop: {myshopifyDomain: string}}>('{ shop { myshopifyDomain } }')
+      const report = buildOutdatedReport({
+        storeDomain: shop.myshopifyDomain,
+        theme,
+        primaryLocale: meta.primaryLocale,
+        items: outdatedItems,
+        generatedAt: new Date(),
+      })
+      const path = join(translationsDir(root), OUTDATED_REPORT)
+      mkdirSync(dirname(path), {recursive: true})
+      writeFileSync(path, report)
+      this.log(`${outdatedItems.length} outdated translations → ${relative(process.cwd(), path) || path}`)
+      this.log('translations/<locale>/ was left unchanged.')
+      return
     }
 
     if (orphans.size > 0) {

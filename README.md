@@ -106,7 +106,7 @@ reads `shopify.theme.toml` like the core theme commands.
 Requirements: Node 22+ and a Shopify CLI that has `shopify store execute` (tested on 5.1.0).
 
 ```sh
-git clone <repo-url> shopify-translations-kit
+git clone https://github.com/jpallard6120/shopify-translations-kit.git
 cd shopify-translations-kit
 npm install && npm run build
 shopify plugins link .
@@ -133,6 +133,31 @@ is piped.
 Snapshots a theme's content translations into `translations/<locale>/`. Read-only on the store. Each
 locale folder is rewritten entirely, so translations removed in the admin show up as deletions in
 `git diff`.
+
+#### `--outdated`: list outdated translations
+
+A translation is outdated when its source text changed after it was translated.
+`pull --outdated` writes a report of the theme's outdated translations to `translations/outdated.md`
+**instead of** updating `translations/<locale>/`, so it's safe to run against any theme.
+
+The report is Markdown, grouped by language and file. Each file links straight to that template or
+section group in Translate & Adapt, followed by a table of the key, the source text and the current
+translation:
+
+```markdown
+### `templates/index.json` (2) · [Open in Translate & Adapt](https://admin.shopify.com/store/my-shop/apps/translate-and-adapt/localize/online_store_theme_json_template?themeId=123456789&shopLocale=en&id=index)
+
+| Key | Source (fr) | Current translation (en) |
+| --- | --- | --- |
+| `section.index.json.newsletter_aB3dE9.title:1x2y3z4w5v6u` | Abonnez-vous à l’infolettre | Subscribe to our newsletter |
+```
+
+The links are built from the store, theme, language and resource, so they work for any store. Links
+to theme settings and shared sections use the same pattern, but Translate & Adapt may not open them
+directly.
+
+The report reflects what Shopify flags on that theme. After a `push`, the target theme no longer
+flags anything (see [Limits](#limits)), so run it against the theme you pushed *from*.
 
 ### `shopify theme translations push [--theme <id> | --live] [--apply] [--skip-outdated] [--allow-live]`
 
@@ -218,7 +243,7 @@ Each file maps Shopify's key to the source text, the translation and, when Shopi
 - Keys come from Shopify; don't invent them. Renaming a template, section or block gives it new keys.
 - Files contain no theme ID, so the same files apply to any theme.
 - `outdated` entries are kept so you can find them (`grep -rl '"outdated"' translations/`) and
-  review them.
+  review them. For a report with Translate & Adapt links, use `pull --outdated`.
 
 ### Several languages
 
@@ -272,8 +297,11 @@ default language, translated into English and Spanish:
 
 - **Market adaptations aren't supported yet** (see [Planned](#planned)). `pull` stops without writing
   anything if it finds any, so they're never silently dropped.
-- **Outdated translations:** pushing one makes the target theme treat it as current. The flag stays
-  in the repo.
+- **Outdated flags don't survive a push.** Shopify's API only accepts a translation for the *current*
+  source text, so `push` registers outdated translations as current on the target theme. A later
+  `pull` from that theme then drops their `"outdated": true` from the repo. To keep the list, review
+  outdated translations before pushing (`pull --outdated`), or recover the flags from Git history
+  (or from a `pull` of the original theme).
 - **Theme settings categories and app embeds** are located through the published theme. On another
   theme, they're found only if the published theme has them too.
 - **Unofficial:** this relies on undocumented Shopify CLI behaviour (see below). A CLI update could
@@ -327,14 +355,6 @@ translation set to `null` until someone fills it in:
 This makes untranslated content easy to find (`grep -rn '": null' translations/`), and lets you
 translate new sections directly in the repo and `push` them, without opening Translate & Adapt.
 Entries left at `null` are skipped by `push`.
-
-### Listing outdated translations
-
-A translation is outdated when its source text changed after it was translated. Today you can only
-find these by searching the files (`grep -rl '"outdated"' translations/`).
-
-Planned: a flag (for example `--outdated`) that lists outdated translations, so they're easy to
-review and send to a translator. The output format is still to be decided.
 
 ## Development
 
@@ -391,3 +411,7 @@ Admin API query may cost at most 1,000. So:
 - The client reads Shopify's rate-limit bucket after each query, and waits for it to refill before
   it runs low, instead of failing with `THROTTLED`. Throttled or network failures are retried up
   to 5 times.
+
+## License
+
+[MIT](LICENSE)

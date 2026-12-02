@@ -81,11 +81,15 @@ export const typeOf = (resourceId: string): ResourceType | undefined => TYPE_BY_
 /** Re-point a resource GID from one theme to another (the theme ID appears as a path segment or ?theme_id=). */
 export const repoint = (resourceId: string, fromId: string, toId: string): string => resourceId.split(fromId).join(toId)
 
+/** gid://shopify/<Type>/<name>?theme_id=… → <name> (e.g. "product.featured", "footer-group") */
+export const resourceName = (resourceId: string): string =>
+  // Names are form-encoded in GIDs: "Social+media" is "Social media", "customers%2Flogin" is "customers/login".
+  decodeURIComponent(resourceId.split('/').slice(4).join('/').split('?')[0].replace(/\+/g, ' '))
+
 /** Resource GID → file under translations/<locale>/, mirroring the theme's own layout. */
 export function fileForResource(resourceId: string): string {
   const type = typeOf(resourceId)
-  // gid://shopify/<Type>/<name>?theme_id=… → <name>
-  const name = decodeURIComponent(resourceId.split('/').slice(4).join('/').split('?')[0])
+  const name = resourceName(resourceId)
   switch (type) {
     case 'ONLINE_STORE_THEME_JSON_TEMPLATE':
       return `templates/${name}.json`
