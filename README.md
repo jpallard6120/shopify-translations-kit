@@ -112,8 +112,10 @@ npm install && npm run build
 shopify plugins link .
 ```
 
-Then authenticate each store once. The plugin reuses this session through the CLI and never
-handles tokens itself:
+Each store needs a one-time login. The plugin reuses this session through the CLI and never
+handles tokens itself. In a terminal, the first `pull` or `push` on a store that has no session
+offers to log in for you (it opens your browser). In CI or a non-interactive shell, run the
+login yourself beforehand:
 
 ```sh
 shopify store auth --store my-shop.myshopify.com \

@@ -3,11 +3,17 @@ import {mkdtempSync, readFileSync, rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {AbortError} from './errors.js'
+import {isInteractive, loadHostUi} from './ui.js'
 
 export const DEFAULT_API_VERSION = '2026-07'
 
 /** Admin API scopes the `store auth` session needs for pull and push. */
 export const REQUIRED_SCOPES = ['read_translations', 'write_translations', 'read_themes', 'read_locales', 'read_markets']
+
+const authCommand = (store: string): string => `shopify store auth --store ${store} --scopes ${REQUIRED_SCOPES.join(',')}`
+
+/** `store execute` has no usable stored auth for the store: none yet, expired, or revoked. */
+export class StoreAuthRequiredError extends AbortError {}
 
 /**
  * Admin GraphQL client that delegates to the host CLI's `store execute` command, in-process.
@@ -19,6 +25,7 @@ export const REQUIRED_SCOPES = ['read_translations', 'write_translations', 'read
 export class AdminClient {
   private readonly workDir = mkdtempSync(join(tmpdir(), 'shopify-translations-kit-'))
   private throttle: ThrottleStatus | undefined
+  private authAttempted = false
 
   constructor(
     private readonly config: Config,
@@ -47,7 +54,45 @@ export class AdminClient {
     rmSync(this.workDir, {recursive: true, force: true})
   }
 
+  /**
+   * Without stored auth for the store, offer to log in (in a terminal) and retry once. Retrying a
+   * mutation is safe here: `store execute` fails while loading auth, before sending anything.
+   */
   private async execute<T>(query: string, variables: Record<string, unknown>, allowMutations: boolean): Promise<T> {
+    try {
+      return await this.executeOnce<T>(query, variables, allowMutations)
+    } catch (error) {
+      if (!(error instanceof StoreAuthRequiredError) || this.authAttempted || !isInteractive()) throw error
+      this.authAttempted = true
+      await this.authenticate(error)
+      return this.executeOnce<T>(query, variables, allowMutations)
+    }
+  }
+
+  /** Ask, then run the host CLI's `store auth` in-process: it opens the browser and stores the token. */
+  private async authenticate(reason: StoreAuthRequiredError): Promise<void> {
+    const command = this.config.findCommand('store:auth')
+    if (!command) throw reason
+    const ui = await loadHostUi(this.config)
+    if (ui) {
+      const confirmed = await ui.renderConfirmationPrompt({
+        message: `${reason.message} Log in to ${this.store} now? Your browser opens to approve access to themes and translations.`,
+        confirmationMessage: 'Yes, log in',
+        cancellationMessage: 'No, cancel',
+        defaultValue: true,
+      })
+      if (!confirmed) throw reason
+    }
+    const CommandClass = await command.load()
+    const {error} = await runIsolated(
+      () => CommandClass.run(['--store', this.store, '--scopes', REQUIRED_SCOPES.join(',')], this.config),
+      {showOutput: true},
+    )
+    // On failure `store auth` has already rendered its own error.
+    if (error !== undefined) throw new AbortError(`Couldn't log in to ${this.store}.`, `Try again, or run:\n  ${authCommand(this.store)}`)
+  }
+
+  private async executeOnce<T>(query: string, variables: Record<string, unknown>, allowMutations: boolean): Promise<T> {
     const command = this.config.findCommand('store:execute')
     if (!command) {
       throw new AbortError('This Shopify CLI has no `shopify store execute` command.', 'Update Shopify CLI.')
@@ -116,11 +161,11 @@ class ExitIntercepted extends Error {
 /**
  * Run a host CLI command in-process:
  * - stdout/stderr are buffered (only surfaced on failure), so `store execute`'s spinners don't
- *   interleave with our output;
+ *   interleave with our output; `showOutput` lets interactive commands (`store auth`) through;
  * - process.exit is intercepted: on failure the command renders its error and then exits the
  *   whole process (oclif's error handling), which would kill this command mid-run.
  */
-async function runIsolated(fn: () => Promise<unknown>): Promise<{output: string; error?: unknown}> {
+async function runIsolated(fn: () => Promise<unknown>, {showOutput = false} = {}): Promise<{output: string; error?: unknown}> {
   const chunks: string[] = []
   const originalStdout = process.stdout.write
   const originalStderr = process.stderr.write
@@ -132,8 +177,10 @@ async function runIsolated(fn: () => Promise<unknown>): Promise<{output: string;
     callback?.()
     return true
   }
-  process.stdout.write = sink as typeof process.stdout.write
-  process.stderr.write = sink as typeof process.stderr.write
+  if (!showOutput) {
+    process.stdout.write = sink as typeof process.stdout.write
+    process.stderr.write = sink as typeof process.stderr.write
+  }
   process.exit = ((code?: number | string | null) => {
     throw new ExitIntercepted(code)
   }) as typeof process.exit
@@ -152,16 +199,20 @@ async function runIsolated(fn: () => Promise<unknown>): Promise<{output: string;
 
 /** Turn a failed `store execute` run into an AbortError, using the JSON error it printed when available. */
 function toAbortError(error: unknown, output: string, store: string): AbortError {
-  // With --json, store execute renders failures as a JSON line: {"error":{"message","tryMessage",…}}
-  for (const line of output.split('\n').reverse()) {
-    const trimmed = line.trim()
-    if (!trimmed.startsWith('{"error"')) continue
+  // With --json, store execute renders failures as a JSON line: {"error":{"message","tryMessage",…}}.
+  // In a terminal, the spinner's escape codes can precede it on the same line.
+  for (const line of stripAnsi(output).split('\n').reverse()) {
+    const start = line.indexOf('{"error"')
+    if (start === -1) continue
+    const trimmed = line.slice(start).trim()
     try {
       const parsed = JSON.parse(trimmed) as {error?: {message?: string; tryMessage?: string}}
       const message = parsed.error?.message
       if (!message) continue
-      if (/No stored app authentication/i.test(message)) {
-        return new AbortError(message, `Authenticate first:\n  shopify store auth --store ${store} --scopes ${REQUIRED_SCOPES.join(',')}`)
+      // "No stored app authentication found…", "Stored app authentication … is no longer valid.",
+      // "Token refresh failed…": all fixed by logging in again.
+      if (/No stored app authentication|authentication .*no longer valid|Token refresh failed/i.test(message)) {
+        return new StoreAuthRequiredError(message, `Log in first:\n  ${authCommand(store)}`)
       }
       const graphqlMessages = graphqlErrorMessages(parsed.error?.tryMessage)
       if (graphqlMessages) return new AbortError(`${message} ${graphqlMessages}`)
@@ -192,4 +243,4 @@ function isTransient(error: unknown): boolean {
 }
 
 // eslint-disable-next-line no-control-regex
-const stripAnsi = (s: string): string => s.replace(/\u001B\[[0-9;]*[A-Za-z]/g, '')
+const stripAnsi = (s: string): string => s.replace(/\u001B\[[0-9;?]*[A-Za-z]/g, '')
