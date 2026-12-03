@@ -144,7 +144,8 @@ A translation is outdated when its source text changed after it was translated.
 
 The report is Markdown, grouped by language and file. Each file links straight to that template or
 section group in Translate & Adapt, followed by a table of the key, the source text and the current
-translation:
+translation. When a file has outdated market adaptations, the table gets a Market column (`all` for
+the translation outside markets):
 
 ```markdown
 ### `templates/index.json` (2) · [Open in Translate & Adapt](https://admin.shopify.com/store/my-shop/apps/translate-and-adapt/localize/online_store_theme_json_template?themeId=123456789&shopLocale=en&id=index)
@@ -177,6 +178,9 @@ Everything else is reported, and nothing on the target is ever deleted:
 | `skippedOutdated` | Flagged outdated and `--skip-outdated` was passed |
 | `missingKey` | The template/section/block doesn't exist on the target |
 | `sourceChanged` | The source text differs on the target; the translation needs review |
+| `unknownMarket` | A market adaptation for a market handle the store doesn't have; skipped |
+
+The counts are per value written: an entry with a translation and a Canada adaptation counts twice.
 
 ### Choosing the store and theme
 
@@ -215,10 +219,12 @@ my-theme/
 ├── templates/
 ├── sections/
 └── translations/         ← content translations (managed by this plugin)
-    └── en/               ← one folder per secondary language
-        ├── templates/index.json
-        ├── sections/header-group.json
-        └── config/settings_data.json
+    ├── en/               ← one folder per secondary language
+    │   ├── templates/index.json
+    │   ├── sections/header-group.json
+    │   └── config/settings_data.json
+    └── fr/               ← the default language: market adaptations only, if any
+        └── templates/index.json
 ```
 
 | File | Shopify resource |
@@ -228,6 +234,17 @@ my-theme/
 | `config/settings_data.json` | Shared static sections |
 | `config/settings_schema.json` | Theme settings (social links…) |
 | `config/app_embeds.json` | App embeds |
+
+**Theme Check:** because `translations/` mirrors the theme layout, Theme Check (the editor
+extension and `shopify theme check`) mistakes its files for theme files. For example, it reports
+`translations/<locale>/config/settings_schema.json` as invalid theme settings ("Incorrect type.
+Expected "array""). To exclude the folder, add a `.theme-check.yml` at the theme root. A file with
+only `ignore` keeps the default checks:
+
+```yaml
+ignore:
+  - /translations/**
+```
 
 Each file maps Shopify's key to the source text, the translation and, when Shopify flags it,
 `outdated` (the source text changed after it was translated):
@@ -246,6 +263,47 @@ Each file maps Shopify's key to the source text, the translation and, when Shopi
 - Files contain no theme ID, so the same files apply to any theme.
 - `outdated` entries are kept so you can find them (`grep -rl '"outdated"' translations/`) and
   review them. For a report with Translate & Adapt links, use `pull --outdated`.
+
+### Market adaptations
+
+In Translate & Adapt, you can adapt a language for one market: for example, "Colour" for the UK
+market and "Color" everywhere else. An entry keeps its folder language's adaptations in `markets`,
+keyed by market handle, and lists the outdated ones in `outdatedMarkets`:
+
+`translations/en/templates/product.json`
+
+```json
+{
+  "section.product.json.main.title:abc123": {
+    "fr": "Couleur",
+    "en": "Color",
+    "markets": { "ca": "Colour", "uk": "Colour" },
+    "outdatedMarkets": ["ca"]
+  }
+}
+```
+
+The default language can be adapted too ("Couleur" for France, "Coloris" for Belgium). Those
+adaptations go in the default language's own folder, which only exists when there are some. Its
+entries have the same shape, without a separate translation:
+
+`translations/fr/templates/product.json`
+
+```json
+{
+  "section.product.json.main.title:abc123": {
+    "fr": "Couleur",
+    "markets": { "be": "Coloris" }
+  }
+}
+```
+
+- **Every value has one home.** An English adaptation lives in `en/`, a French one in `fr/`, so a
+  language's folder is the only place to change it.
+- **An adaptation doesn't need a translation.** If only the UK market is adapted, the entry has
+  `markets` but no `en`, and `push` writes only the UK adaptation.
+- **Markets are matched by handle.** `push` registers `markets.uk` on the store's market with the
+  handle `uk`. On a store without that market, it's reported and skipped.
 
 ### Several languages
 
@@ -297,11 +355,9 @@ default language, translated into English and Spanish:
 
 ## Limits
 
-- **Market adaptations aren't supported yet** (see [Planned](#planned)). `pull` stops without writing
-  anything if it finds any, so they're never silently dropped.
 - **Outdated flags don't survive a push.** Shopify's API only accepts a translation for the *current*
   source text, so `push` registers outdated translations as current on the target theme. A later
-  `pull` from that theme then drops their `"outdated": true` from the repo. To keep the list, review
+  `pull` from that theme then drops their `"outdated": true` (and `outdatedMarkets`) from the repo. To keep the list, review
   outdated translations before pushing (`pull --outdated`), or recover the flags from Git history
   (or from a `pull` of the original theme).
 - **Theme settings categories and app embeds** are located through the published theme. On another
@@ -310,32 +366,6 @@ default language, translated into English and Spanish:
   require a plugin update.
 
 ## Planned
-
-### Market adaptations
-
-In Translate & Adapt, you can adapt a language for one market: for example, "Colour" for the UK
-market and "Color" everywhere else. Shopify stores these as separate translations attached to that
-market. The plugin doesn't handle them yet:
-
-- `pull` detects them, lists them, and stops without writing anything, because the file format has
-  no place for them.
-- `push` only writes translations that apply to every market.
-
-Stores with several markets but no adaptations work today.
-
-Planned support: each entry gets an optional `markets` field holding its adaptations, keyed by
-market handle. `pull` saves them there, and `push` registers them on the matching market. For
-example, in `translations/en/` for a store whose default language is French:
-
-```json
-{
-  "section.product.json.main.title:abc123": {
-    "fr": "Couleur",
-    "en": "Color",
-    "markets": { "uk": "Colour" }
-  }
-}
-```
 
 ### Default-language text for untranslated content
 
@@ -403,8 +433,9 @@ Shopify doesn't document CLI plugins. This is what the plugin relies on, from re
 
 ### Stores with many languages and markets
 
-Translations are fetched with one query field per language, plus one per language × market (to
-detect market adaptations). Each field costs about 4 points per batch of 10 resources, and a single
+Translations are fetched with one query field per language, plus one per language × market, the
+default language included (for market adaptations). `push` only asks for the markets the repo
+adapts. Each field costs about 4 points per batch of 10 resources, and a single
 Admin API query may cost at most 1,000. So:
 
 - Markets are fetched in pages of 250, so none are missed.

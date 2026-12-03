@@ -2,6 +2,8 @@ import {type Theme, resourceName, themeNumericId, typeOf} from './resources.js'
 
 export interface OutdatedItem {
   locale: string
+  /** Market handle, for a market adaptation. */
+  market?: string
   resourceId: string
   file: string
   key: string
@@ -71,14 +73,18 @@ export function buildOutdatedReport(options: {
     const resources = [...byResource].sort(([, a], [, b]) => a[0].file.localeCompare(b[0].file))
     for (const [resourceId, resourceItems] of resources) {
       const url = translateAndAdaptUrl(storeHandle, resourceId, themeId, locale)
+      // A Market column only when this table has market adaptations ("all" = the general translation).
+      const withMarkets = resourceItems.some((item) => item.market)
       lines.push(
         `### \`${resourceItems[0].file}\` (${resourceItems.length}) · [Open in Translate & Adapt](${url})`,
         '',
-        `| Key | Source (${primaryLocale}) | Current translation (${locale}) |`,
-        '| --- | --- | --- |',
+        `| Key |${withMarkets ? ' Market |' : ''} Source (${primaryLocale}) | Current translation (${locale}) |`,
+        `| --- |${withMarkets ? ' --- |' : ''} --- | --- |`,
       )
-      for (const item of resourceItems.sort((a, b) => a.key.localeCompare(b.key))) {
-        lines.push(`| \`${item.key}\` | ${cell(item.source)} | ${cell(item.translation)} |`)
+      const sorted = resourceItems.sort((a, b) => a.key.localeCompare(b.key) || (a.market ?? '').localeCompare(b.market ?? ''))
+      for (const item of sorted) {
+        const market = withMarkets ? ` ${item.market ? `\`${item.market}\`` : 'all'} |` : ''
+        lines.push(`| \`${item.key}\` |${market} ${cell(item.source)} | ${cell(item.translation)} |`)
       }
       lines.push('')
     }

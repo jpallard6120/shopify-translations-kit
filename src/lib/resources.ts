@@ -171,14 +171,19 @@ export async function listThemes(admin: AdminClient): Promise<Theme[]> {
   return themes
 }
 
-/** GraphQL selection for a resource with one translations alias per locale (and per market). */
-export function translationSelection(locales: string[], markets: Market[] = []): TranslationQuery {
+/**
+ * GraphQL selection for a resource with one translations alias per locale, plus one per locale ×
+ * market for market adaptations. With `primaryLocale`, the default language's market adaptations
+ * are fetched too (the default language has no translation outside a market).
+ */
+export function translationSelection(locales: string[], markets: Market[] = [], primaryLocale?: string): TranslationQuery {
   // Aliases are numbered, not derived from market handles: "b2b-pros" and "b2b_pros" would collide.
   const aliases: TranslationAlias[] = []
   for (const locale of locales) {
     aliases.push({alias: `t${aliases.length}`, locale, market: null})
     for (const market of markets) aliases.push({alias: `t${aliases.length}`, locale, market})
   }
+  if (primaryLocale) for (const market of markets) aliases.push({alias: `t${aliases.length}`, locale: primaryLocale, market})
   const field = (a: TranslationAlias) =>
     `${a.alias}: translations(locale: "${a.locale}"${a.market ? `, marketId: "${a.market.id}"` : ''}) { key value locale outdated }`
   // Each alias costs ~4 points per batch of 10 resources, and a query may cost at most 1,000.

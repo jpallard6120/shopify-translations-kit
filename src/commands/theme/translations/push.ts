@@ -1,7 +1,8 @@
 import {Flags} from '@oclif/core'
 import {TranslationsCommand} from '../../../lib/base-command.js'
-import {type RepoEntry, readLocale, repoLocales} from '../../../lib/files.js'
+import {type RepoEntry, entryText, readLocale, repoLocales} from '../../../lib/files.js'
 import {
+  type Market,
   getResources,
   getShopMeta,
   resourceQueryCount,
@@ -15,15 +16,23 @@ interface TargetKey {
   resourceId: string
   value: string | null
   digest: string | null
-  existing: Record<string, {value: string | null; outdated: boolean}>
+  /** Current translations on the target, by slot (see slotKey). */
+  existing: Map<string, string | null>
 }
 
-type Planned = RepoEntry & {target: TargetKey}
+/** One value to register: an entry's translation, or one of its market adaptations. */
+type Write = RepoEntry & {target: TargetKey; market: Market | null; value: string | null; outdated: boolean}
+
+/** A translation slot on a resource key: a locale, optionally within a market. */
+const slotKey = (locale: string, marketId: string | undefined): string => `${locale} ${marketId ?? ''}`
+const label = (i: RepoEntry & {market?: Market | null}): string => `${i.locale}/${i.file}${i.market ? ` [${i.market.handle}]` : ''}`
 
 export default class Push extends TranslationsCommand {
   static summary = 'Register the content translations in translations/<locale>/ on a theme.'
 
   static description = `Dry run unless --apply. An entry is written only when the target theme has the same key AND the same source text; everything else is reported (missingKey: the section/block/template doesn't exist there; sourceChanged: the source text differs, so the translation needs review). Never deletes translations on the target.
+
+Market adaptations ("markets" in an entry) are registered on the store's market with the same handle; adaptations for a market the store doesn't have are reported (unknownMarket) and skipped.
 
 Typical use: after creating a theme from a GitHub branch (which starts without content translations), push the repo's content translations to it before publishing. Locale strings (locales/*.json) aren't affected.`
 
@@ -76,16 +85,21 @@ Typical use: after creating a theme from a GitHub branch (which starts without c
     const locales: string[] = []
     const repo: RepoEntry[] = []
     for (const locale of repoLocales(root)) {
-      if (!meta.locales.includes(locale)) {
-        this.warn(`Skipping translations/${locale}: not a secondary language on this store.`)
+      // translations/<default language>/ holds the default language's market adaptations.
+      if (locale !== meta.primaryLocale && !meta.locales.includes(locale)) {
+        this.warn(`Skipping translations/${locale}: not a language on this store.`)
         continue
       }
-      locales.push(locale)
+      if (locale !== meta.primaryLocale) locales.push(locale)
       repo.push(...readLocale(root, locale))
     }
     if (repo.length === 0) this.abort(`No translations found under ${root}/translations. Run \`shopify theme translations pull\` first.`)
 
-    const query = translationSelection(locales)
+    // Only fetch the target's adaptations for markets the repo adapts.
+    const marketsByHandle = new Map(meta.markets.map((m) => [m.handle, m]))
+    const repoHandles = new Set(repo.flatMap((i) => Object.keys(i.entry.markets ?? {})))
+    const markets = meta.markets.filter((m) => repoHandles.has(m.handle))
+    const query = translationSelection(locales, markets, markets.length > 0 ? meta.primaryLocale : undefined)
     const {aliases} = query
     const ids = await themeResourceIds(admin, targetId, liveId)
     const nodes = await this.withProgress('Fetching target translations', resourceQueryCount(ids.length, query), (tick) =>
@@ -94,39 +108,66 @@ Typical use: after creating a theme from a GitHub branch (which starts without c
     const index = new Map<string, TargetKey>()
     for (const node of nodes) {
       for (const c of node.translatableContent) {
-        index.set(c.key, {resourceId: node.resourceId, value: c.value, digest: c.digest, existing: {}})
+        index.set(c.key, {resourceId: node.resourceId, value: c.value, digest: c.digest, existing: new Map()})
       }
-      for (const {alias, locale} of aliases) {
+      for (const {alias, locale, market} of aliases) {
         for (const t of translationsOf(node, alias)) {
-          const key = index.get(t.key)
-          if (key) key.existing[locale] = {value: t.value, outdated: t.outdated}
+          index.get(t.key)?.existing.set(slotKey(locale, market?.id), t.value)
         }
       }
     }
 
-    const toWrite: Planned[] = []
-    const upToDate: RepoEntry[] = []
-    const skippedOutdated: RepoEntry[] = []
+    const toWrite: Write[] = []
+    const upToDate: Write[] = []
+    const skippedOutdated: Write[] = []
     const missingKey: RepoEntry[] = []
-    const sourceChanged: Planned[] = []
+    const sourceChanged: (RepoEntry & {target: TargetKey})[] = []
+    const unknownMarket: (RepoEntry & {handle: string})[] = []
     for (const item of repo) {
-      const t = index.get(item.key)
-      if (!t) missingKey.push(item)
-      else if (t.value !== item.entry[meta.primaryLocale]) sourceChanged.push({...item, target: t})
-      else if (t.existing[item.locale]?.value === item.entry[item.locale]) upToDate.push(item)
-      else if (flags['skip-outdated'] && item.entry.outdated) skippedOutdated.push(item)
-      else toWrite.push({...item, target: t})
+      const target = index.get(item.key)
+      if (!target) {
+        missingKey.push(item)
+        continue
+      }
+      if (target.value !== entryText(item.entry, meta.primaryLocale)) {
+        sourceChanged.push({...item, target})
+        continue
+      }
+      const writes: Write[] = []
+      // The default-language folder has no translation outside markets.
+      const translation = item.locale === meta.primaryLocale ? undefined : entryText(item.entry, item.locale)
+      if (translation !== undefined) {
+        writes.push({...item, target, market: null, value: translation, outdated: Boolean(item.entry.outdated)})
+      }
+      for (const [handle, value] of Object.entries(item.entry.markets ?? {})) {
+        const market = marketsByHandle.get(handle)
+        if (!market) {
+          unknownMarket.push({...item, handle})
+          continue
+        }
+        writes.push({...item, target, market, value, outdated: Boolean(item.entry.outdatedMarkets?.includes(handle))})
+      }
+      for (const w of writes) {
+        const existing = target.existing.get(slotKey(w.locale, w.market?.id))
+        if (existing !== undefined && existing === w.value) upToDate.push(w)
+        else if (flags['skip-outdated'] && w.outdated) skippedOutdated.push(w)
+        else toWrite.push(w)
+      }
     }
 
     this.log(
-      `toWrite: ${toWrite.length}, upToDate: ${upToDate.length}, skippedOutdated: ${skippedOutdated.length}, missingKey: ${missingKey.length}, sourceChanged: ${sourceChanged.length}`,
+      `toWrite: ${toWrite.length}, upToDate: ${upToDate.length}, skippedOutdated: ${skippedOutdated.length}, missingKey: ${missingKey.length}, sourceChanged: ${sourceChanged.length}, unknownMarket: ${unknownMarket.length}`,
     )
     const clip = (s: unknown) => JSON.stringify(s).slice(0, 120)
-    for (const i of missingKey) this.log(`MISSING KEY     ${i.locale}/${i.file}  ${i.key}`)
+    for (const i of missingKey) this.log(`MISSING KEY     ${label(i)}  ${i.key}`)
     for (const i of sourceChanged) {
-      this.log(`SOURCE CHANGED  ${i.locale}/${i.file}  ${i.key}\n    repo:   ${clip(i.entry[meta.primaryLocale])}\n    target: ${clip(i.target.value)}`)
+      this.log(`SOURCE CHANGED  ${label(i)}  ${i.key}\n    repo:   ${clip(i.entry[meta.primaryLocale])}\n    target: ${clip(i.target.value)}`)
     }
-    const outdatedWrites = toWrite.filter((i) => i.entry.outdated).length
+    if (unknownMarket.length > 0) {
+      const handles = [...new Set(unknownMarket.map((i) => i.handle))].sort()
+      this.warn(`${unknownMarket.length} market adaptations are for markets this store doesn't have (${handles.join(', ')}); skipped.`)
+    }
+    const outdatedWrites = toWrite.filter((i) => i.outdated).length
     if (outdatedWrites > 0) {
       this.log(`note: ${outdatedWrites} of the writes are flagged outdated in the repo; the target will treat them as current.`)
     }
@@ -141,15 +182,16 @@ Typical use: after creating a theme from a GitHub branch (which starts without c
     }
     await this.confirmLiveWrite(target, flags['allow-live'])
 
-    type TranslationInput = {locale: string; key: string; value: string; translatableContentDigest: string}
+    type TranslationInput = {locale: string; key: string; value: string; translatableContentDigest: string; marketId?: string}
     const byResource = new Map<string, TranslationInput[]>()
     for (const i of toWrite) {
       const list = byResource.get(i.target.resourceId) ?? []
       list.push({
         locale: i.locale,
         key: i.key,
-        value: String(i.entry[i.locale] ?? ''),
+        value: i.value ?? '',
         translatableContentDigest: i.target.digest ?? '',
+        ...(i.market ? {marketId: i.market.id} : {}),
       })
       byResource.set(i.target.resourceId, list)
     }

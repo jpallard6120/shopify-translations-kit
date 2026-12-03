@@ -2,7 +2,7 @@ import {Flags} from '@oclif/core'
 import {mkdirSync, writeFileSync} from 'node:fs'
 import {dirname, join, relative} from 'node:path'
 import {TranslationsCommand} from '../../../lib/base-command.js'
-import {type Entry, type LocaleFiles, translationsDir, writeLocale} from '../../../lib/files.js'
+import {type Entry, type LocaleFiles, normalizeEntry, translationsDir, writeLocale} from '../../../lib/files.js'
 import {type OutdatedItem, buildOutdatedReport} from '../../../lib/outdated-report.js'
 import {
   fileForResource,
@@ -23,6 +23,8 @@ export default class Pull extends TranslationsCommand {
   static description = `Content translations are the translations of what merchants enter in the theme editor (section and block content in JSON templates, section groups, shared sections, theme settings, app embeds). Shopify stores them per theme, outside the theme files. This saves them as JSON files that mirror the theme layout.
 
 Locale strings (locales/*.json) aren't included; they're already theme files.
+
+Market adaptations (a language adapted for one market in Translate & Adapt) are saved under each entry's "markets", keyed by market handle. Adaptations of the default language go in translations/<default language>/, which exists only when there are some.
 
 Each translations/<locale>/ folder is rewritten entirely, so translations removed in the admin show up as deletions in git. Read-only on the store.`
 
@@ -59,12 +61,16 @@ Each translations/<locale>/ folder is rewritten entirely, so translations remove
 
     const meta = await getShopMeta(admin)
     const liveId = themeNumericId(meta.liveTheme.id)
-    if (meta.locales.length === 0) this.abort('The store has no secondary languages; there is nothing to pull.')
+    if (meta.locales.length === 0 && meta.markets.length === 0) {
+      this.abort('The store has no secondary languages or markets; there is nothing to pull.')
+    }
     const theme = await this.selectTheme({theme: flags.theme, live: flags.live, liveTheme: meta.liveTheme, header: 'Select a theme to pull translations from'})
     const themeId = themeNumericId(theme.id)
-    this.log(`Pulling from "${theme.name}" (#${themeId}, ${theme.role}); ${meta.primaryLocale} → ${meta.locales.join(', ')}`)
+    const languages = meta.locales.length > 0 ? `${meta.primaryLocale} → ${meta.locales.join(', ')}` : meta.primaryLocale
+    const markets = meta.markets.length > 0 ? `; markets: ${meta.markets.map((m) => m.handle).join(', ')}` : ''
+    this.log(`Pulling from "${theme.name}" (#${themeId}, ${theme.role}); ${languages}${markets}`)
 
-    const query = translationSelection(meta.locales, meta.markets)
+    const query = translationSelection(meta.locales, meta.markets, meta.primaryLocale)
     const {aliases} = query
     const ids = await themeResourceIds(admin, themeId, liveId)
     const nodes = await this.withProgress('Fetching translations', resourceQueryCount(ids.length, query), (tick) =>
@@ -76,31 +82,34 @@ Each translations/<locale>/ folder is rewritten entirely, so translations remove
     const allSourceKeys = new Set(nodes.flatMap((n) => n.translatableContent.map((c) => c.key)))
     const files: Record<string, LocaleFiles> = {}
     const orphans = new Set<string>()
-    const marketSpecific: string[] = []
     const outdated: Record<string, number> = {}
+    const adapted: Record<string, number> = {}
     const outdatedItems: OutdatedItem[] = []
 
     for (const node of nodes) {
       if (!node.resourceId.includes(themeId)) this.abort(`Unexpected resource from another theme: ${node.resourceId}`)
       const source = new Map(node.translatableContent.map((c) => [c.key, c.value]))
       const file = fileForResource(node.resourceId)
-      for (const {alias, market} of aliases) {
+      for (const {alias, locale, market} of aliases) {
         for (const t of translationsOf(node, alias)) {
-          if (market) {
-            marketSpecific.push(`${market.handle} ${t.locale} ${t.key}`)
-            continue
-          }
           if (!source.has(t.key)) {
             if (!allSourceKeys.has(t.key)) orphans.add(t.key)
             continue
           }
-          const entry: Entry = {[meta.primaryLocale]: source.get(t.key), [t.locale]: t.value}
-          if (t.outdated) {
-            entry.outdated = true
-            outdated[t.locale] = (outdated[t.locale] ?? 0) + 1
-            outdatedItems.push({locale: t.locale, resourceId: node.resourceId, file, key: t.key, source: source.get(t.key) ?? null, translation: t.value})
+          const entries = ((files[locale] ??= {})[file] ??= {})
+          const entry: Entry = (entries[t.key] ??= {[meta.primaryLocale]: source.get(t.key)})
+          if (market) {
+            ;(entry.markets ??= {})[market.handle] = t.value
+            adapted[locale] = (adapted[locale] ?? 0) + 1
+            if (t.outdated) (entry.outdatedMarkets ??= []).push(market.handle)
+          } else {
+            entry[locale] = t.value
+            if (t.outdated) entry.outdated = true
           }
-          ;((files[t.locale] ??= {})[file] ??= {})[t.key] = entry
+          if (t.outdated) {
+            outdated[locale] = (outdated[locale] ?? 0) + 1
+            outdatedItems.push({locale, market: market?.handle, resourceId: node.resourceId, file, key: t.key, source: source.get(t.key) ?? null, translation: t.value})
+          }
         }
       }
     }
@@ -125,19 +134,20 @@ Each translations/<locale>/ folder is rewritten entirely, so translations remove
     if (orphans.size > 0) {
       this.warn(`${orphans.size} translations point at content that no longer exists on the theme (not saved):\n${[...orphans].join('\n')}`)
     }
-    if (marketSpecific.length > 0) {
-      // The file format has no place for market overrides yet; refuse rather than drop them silently.
-      this.abort(
-        `Found ${marketSpecific.length} market-specific translations, which this format doesn't store yet. Nothing was written.\n${marketSpecific.slice(0, 20).join('\n')}`,
-      )
-    }
 
-    for (const locale of meta.locales) {
+    // The default-language folder holds market adaptations only; it's written (or removed) like the others.
+    for (const locale of [...meta.locales, meta.primaryLocale]) {
       const localeFiles = files[locale] ?? {}
+      for (const entries of Object.values(localeFiles)) {
+        for (const key of Object.keys(entries)) entries[key] = normalizeEntry(entries[key], meta.primaryLocale)
+      }
       const written = writeLocale(root, locale, localeFiles)
+      if (locale === meta.primaryLocale && written.length === 0) continue
       for (const path of written) this.log(`  ${path}`)
       const count = Object.values(localeFiles).reduce((sum, entries) => sum + Object.keys(entries).length, 0)
-      this.log(`${locale}: ${count} translations (${outdated[locale] ?? 0} outdated) in ${written.length} files`)
+      const details = [`${outdated[locale] ?? 0} outdated`, ...(adapted[locale] ? [`${adapted[locale]} market adaptations`] : [])].join(', ')
+      const what = locale === meta.primaryLocale ? 'keys adapted for markets' : 'translations'
+      this.log(`${locale}: ${count} ${what} (${details}) in ${written.length} files`)
     }
   }
 }
