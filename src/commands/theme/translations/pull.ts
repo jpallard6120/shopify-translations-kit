@@ -2,7 +2,7 @@ import {Flags} from '@oclif/core'
 import {mkdirSync, writeFileSync} from 'node:fs'
 import {dirname, join, relative} from 'node:path'
 import {TranslationsCommand} from '../../../lib/base-command.js'
-import {type Entry, type LocaleFiles, normalizeEntry, translationsDir, writeLocale} from '../../../lib/files.js'
+import {type Entry, type LocaleFiles, isRedundantAdaptation, normalizeEntry, translationsDir, writeLocale} from '../../../lib/files.js'
 import {type OutdatedItem, buildOutdatedReport} from '../../../lib/outdated-report.js'
 import {
   fileForResource,
@@ -136,11 +136,33 @@ Each translations/<locale>/ folder is rewritten entirely, so translations remove
       this.warn(`${orphans.size} translations point at content that no longer exists on the theme (not saved):\n${[...orphans].join('\n')}`)
     }
 
+    // Adaptations identical to the general text change nothing, and push couldn't register them.
+    let redundant = 0
+    for (const [locale, localeFiles] of Object.entries(files)) {
+      for (const entries of Object.values(localeFiles)) {
+        for (const [key, entry] of Object.entries(entries)) {
+          for (const [handle, value] of Object.entries(entry.markets ?? {})) {
+            if (!isRedundantAdaptation(entry, locale, meta.primaryLocale, value)) continue
+            delete entry.markets![handle]
+            entry.outdatedMarkets = entry.outdatedMarkets?.filter((h) => h !== handle)
+            adapted[locale]--
+            redundant++
+          }
+          // A default-language entry is only there for its adaptations.
+          if (locale === meta.primaryLocale && Object.keys(entry.markets ?? {}).length === 0) delete entries[key]
+        }
+      }
+    }
+    if (redundant > 0) {
+      this.log(`Left out ${redundant} market adaptations identical to the translation they adapt (they change nothing).`)
+    }
+
     // The default-language folder holds market adaptations only; it's written (or removed) like the others.
     for (const locale of [...meta.locales, meta.primaryLocale]) {
       const localeFiles = files[locale] ?? {}
-      for (const entries of Object.values(localeFiles)) {
+      for (const [file, entries] of Object.entries(localeFiles)) {
         for (const key of Object.keys(entries)) entries[key] = normalizeEntry(entries[key], meta.primaryLocale)
+        if (Object.keys(entries).length === 0) delete localeFiles[file]
       }
       const written = writeLocale(root, locale, localeFiles)
       if (locale === meta.primaryLocale && written.length === 0) continue

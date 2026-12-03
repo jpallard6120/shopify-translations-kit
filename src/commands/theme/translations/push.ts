@@ -1,6 +1,6 @@
 import {Flags} from '@oclif/core'
 import {TranslationsCommand} from '../../../lib/base-command.js'
-import {type RepoEntry, entryText, readLocale, repoLocales} from '../../../lib/files.js'
+import {type RepoEntry, entryText, isRedundantAdaptation, readLocale, repoLocales} from '../../../lib/files.js'
 import {
   type Market,
   getResources,
@@ -32,7 +32,7 @@ export default class Push extends TranslationsCommand {
 
   static description = `Dry run unless --apply. An entry is written only when the target theme has the same key AND the same source text; everything else is reported (missingKey: the section/block/template doesn't exist there; sourceChanged: the source text differs, so the translation needs review). Never deletes translations on the target.
 
-Market adaptations ("markets" in an entry) are registered on the store's market with the same handle; adaptations for a market the store doesn't have are reported (unknownMarket) and skipped.
+Market adaptations ("markets" in an entry) are registered on the store's market with the same handle; adaptations for a market the store doesn't have are reported (unknownMarket) and skipped, and so are adaptations identical to the translation they adapt (redundant), which Shopify refuses.
 
 Typical use: after creating a theme from a GitHub branch (which starts without content translations), push the repo's content translations to it before publishing. Locale strings (locales/*.json) aren't affected.`
 
@@ -123,6 +123,7 @@ Typical use: after creating a theme from a GitHub branch (which starts without c
     const missingKey: RepoEntry[] = []
     const sourceChanged: (RepoEntry & {target: TargetKey})[] = []
     const unknownMarket: (RepoEntry & {handle: string})[] = []
+    let redundant = 0
     for (const item of repo) {
       const target = index.get(item.key)
       if (!target) {
@@ -140,6 +141,10 @@ Typical use: after creating a theme from a GitHub branch (which starts without c
         writes.push({...item, target, market: null, value: translation, outdated: Boolean(item.entry.outdated)})
       }
       for (const [handle, value] of Object.entries(item.entry.markets ?? {})) {
+        if (isRedundantAdaptation(item.entry, item.locale, meta.primaryLocale, value)) {
+          redundant++
+          continue
+        }
         const market = marketsByHandle.get(handle)
         if (!market) {
           unknownMarket.push({...item, handle})
@@ -156,7 +161,7 @@ Typical use: after creating a theme from a GitHub branch (which starts without c
     }
 
     this.log(
-      `toWrite: ${toWrite.length}, upToDate: ${upToDate.length}, skippedOutdated: ${skippedOutdated.length}, missingKey: ${missingKey.length}, sourceChanged: ${sourceChanged.length}, unknownMarket: ${unknownMarket.length}`,
+      `toWrite: ${toWrite.length}, upToDate: ${upToDate.length}, skippedOutdated: ${skippedOutdated.length}, missingKey: ${missingKey.length}, sourceChanged: ${sourceChanged.length}, unknownMarket: ${unknownMarket.length}, redundant: ${redundant}`,
     )
     const clip = (s: unknown) => JSON.stringify(s).slice(0, 120)
     for (const i of missingKey) this.log(`MISSING KEY     ${label(i)}  ${i.key}`)

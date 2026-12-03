@@ -24,6 +24,23 @@ export function entryText(entry: Entry, locale: string): string | null | undefin
 }
 
 /**
+ * The text a market sees when it has no adaptation: the folder language's translation, or the
+ * source text in the default language's folder. Undefined when the entry has no translation.
+ */
+export function generalText(entry: Entry, locale: string, primaryLocale: string): string | null | undefined {
+  return entryText(entry, locale === primaryLocale ? primaryLocale : locale)
+}
+
+/**
+ * An adaptation identical to the general text changes nothing for that market, and Shopify refuses
+ * to register one ("Value cannot match original content").
+ */
+export function isRedundantAdaptation(entry: Entry, locale: string, primaryLocale: string, value: string | null): boolean {
+  const general = generalText(entry, locale, primaryLocale)
+  return general !== undefined && value === general
+}
+
+/**
  * Fixed field order so diffs stay stable: source, translation, outdated, then markets and
  * outdatedMarkets sorted by handle.
  */

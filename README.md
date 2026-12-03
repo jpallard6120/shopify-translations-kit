@@ -179,6 +179,7 @@ Everything else is reported, and nothing on the target is ever deleted:
 | `missingKey` | The template/section/block doesn't exist on the target |
 | `sourceChanged` | The source text differs on the target; the translation needs review |
 | `unknownMarket` | A market adaptation for a market handle the store doesn't have; skipped |
+| `redundant` | A market adaptation identical to the translation it adapts; skipped (Shopify refuses it) |
 
 The counts are per value written: an entry with a translation and a Canada adaptation counts twice.
 
@@ -302,6 +303,10 @@ entries have the same shape, without a separate translation:
   language's folder is the only place to change it.
 - **An adaptation doesn't need a translation.** If only the UK market is adapted, the entry has
   `markets` but no `en`, and `push` writes only the UK adaptation.
+- **Only real adaptations are kept.** Shopify can hold an adaptation that's identical to the
+  translation it adapts (or, in the default language's folder, to the source text). It changes
+  nothing, and Shopify refuses to register one ("Value cannot match original content"). So `pull`
+  leaves these out, and `push` skips any it finds (`redundant`).
 - **Markets are matched by handle.** `push` registers `markets.uk` on the store's market with the
   handle `uk`. On a store without that market, it's reported and skipped.
 
