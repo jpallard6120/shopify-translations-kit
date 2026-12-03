@@ -14,6 +14,7 @@ import {
   translationSelection,
   translationsOf,
 } from '../../../lib/resources.js'
+import {THEME_CHECK_CONFIG, TRANSLATIONS_IGNORE, ensureThemeCheckIgnore} from '../../../lib/theme-check.js'
 
 const OUTDATED_REPORT = 'outdated.md'
 
@@ -148,6 +149,14 @@ Each translations/<locale>/ folder is rewritten entirely, so translations remove
       const details = [`${outdated[locale] ?? 0} outdated`, ...(adapted[locale] ? [`${adapted[locale]} market adaptations`] : [])].join(', ')
       const what = locale === meta.primaryLocale ? 'keys adapted for markets' : 'translations'
       this.log(`${locale}: ${count} ${what} (${details}) in ${written.length} files`)
+    }
+
+    // translations/ mirrors the theme layout, so Theme Check would otherwise lint it as theme files.
+    const themeCheck = ensureThemeCheckIgnore(root)
+    if (themeCheck === 'created') this.log(`Created ${THEME_CHECK_CONFIG} so Theme Check skips translations/.`)
+    if (themeCheck === 'updated') this.log(`Added ${TRANSLATIONS_IGNORE} to ${THEME_CHECK_CONFIG}'s ignore list so Theme Check skips translations/.`)
+    if (themeCheck === 'manual') {
+      this.warn(`Theme Check will lint translations/ as theme files. Add ${TRANSLATIONS_IGNORE} to the ignore list in ${THEME_CHECK_CONFIG}.`)
     }
   }
 }
