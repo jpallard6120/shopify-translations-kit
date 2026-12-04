@@ -128,8 +128,12 @@ export abstract class TranslationsCommand extends Command {
     if (!ui) this.abort("This Shopify CLI version doesn't expose its theme picker to plugins.", 'Pass --theme <id> or --live.')
 
     const themes = await listThemes(this.admin)
-    // Live first, then the rest in API order; groups follow the order they first appear.
-    themes.sort((a, b) => Number(b.role === 'MAIN') - Number(a.role === 'MAIN'))
+    // Live first, then each role's themes together, roles in the order they first appear and themes
+    // in API order. The picker prints a heading at every role change but sizes its box for one
+    // heading per role, so a role split in two pushes the last themes out of view.
+    const roleRank = new Map<string, number>([['MAIN', -1]])
+    for (const theme of themes) if (!roleRank.has(theme.role)) roleRank.set(theme.role, roleRank.size)
+    themes.sort((a, b) => roleRank.get(a.role)! - roleRank.get(b.role)!)
     return ui.renderAutocompletePrompt({
       message: options.header,
       choices: themes.map((theme) => ({label: `${theme.name} #${themeNumericId(theme.id)}`, value: theme, group: roleLabel(theme.role)})),
