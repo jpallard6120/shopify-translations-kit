@@ -110,7 +110,8 @@ Typical use: after creating a theme from a GitHub branch (which starts without c
       for (const c of node.translatableContent) {
         index.set(c.key, {resourceId: node.resourceId, value: c.value, digest: c.digest, existing: new Map()})
       }
-      for (const {alias, locale, market} of aliases) {
+      for (const alias of aliases) {
+        const {locale, market} = alias
         for (const t of translationsOf(node, alias)) {
           index.get(t.key)?.existing.set(slotKey(locale, market?.id), t.value)
         }

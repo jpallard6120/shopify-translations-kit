@@ -444,6 +444,12 @@ adapts. Each field costs about 4 points per batch of 10 resources, and a single
 Admin API query may cost at most 1,000. So:
 
 - Markets are fetched in pages of 250, so none are missed.
+- **Each result is checked against its own language and market.** When a query fetches several
+  resources, Shopify ignores the `locale` and `marketId` arguments for every resource after the
+  first: each translations field returns all of that resource's translations, in every language,
+  general and market-specific. The plugin asks for each translation's locale and market, and only
+  keeps those that match the field. Otherwise one language's text would land in another's file,
+  and general translations would look like market adaptations.
 - Translation fields are split across several queries, 50 per query (about 210 points each), and the
   results are merged per resource.
 - The client reads Shopify's rate-limit bucket after each query, and waits for it to refill before

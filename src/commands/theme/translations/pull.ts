@@ -91,7 +91,8 @@ Each translations/<locale>/ folder is rewritten entirely, so translations remove
       if (!node.resourceId.includes(themeId)) this.abort(`Unexpected resource from another theme: ${node.resourceId}`)
       const source = new Map(node.translatableContent.map((c) => [c.key, c.value]))
       const file = fileForResource(node.resourceId)
-      for (const {alias, locale, market} of aliases) {
+      for (const alias of aliases) {
+        const {locale, market} = alias
         for (const t of translationsOf(node, alias)) {
           if (!source.has(t.key)) {
             if (!allSourceKeys.has(t.key)) orphans.add(t.key)

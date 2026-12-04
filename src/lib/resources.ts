@@ -49,6 +49,8 @@ export interface Translation {
   value: string | null
   locale: string
   outdated: boolean
+  /** The market the translation is specific to; null when it applies to every market. */
+  market?: {id: string} | null
 }
 
 /** A translatable resource; translations are returned under per-locale (and per-market) aliases. */
@@ -185,7 +187,7 @@ export function translationSelection(locales: string[], markets: Market[] = [], 
   }
   if (primaryLocale) for (const market of markets) aliases.push({alias: `t${aliases.length}`, locale: primaryLocale, market})
   const field = (a: TranslationAlias) =>
-    `${a.alias}: translations(locale: "${a.locale}"${a.market ? `, marketId: "${a.market.id}"` : ''}) { key value locale outdated }`
+    `${a.alias}: translations(locale: "${a.locale}"${a.market ? `, marketId: "${a.market.id}"` : ''}) { key value locale outdated market { id } }`
   // Each alias costs ~4 points per batch of 10 resources, and a query may cost at most 1,000.
   // Split the aliases across queries so stores with many markets stay well under that.
   const selections: string[] = []
@@ -196,7 +198,19 @@ export function translationSelection(locales: string[], markets: Market[] = [], 
   return {aliases, selections}
 }
 
-export const translationsOf = (node: ResourceNode, alias: string): Translation[] => (node[alias] as Translation[] | undefined) ?? []
+/**
+ * The translations an alias asked for: its locale, and its market (or none, for the general
+ * translation). Filtered on each translation's own locale and market because Shopify doesn't
+ * always honor the arguments: when translatableResourcesByIds fetches several resources, every
+ * resource after the first gets ALL its translations (every locale, general and market-specific)
+ * under each translations field. Taken at face value, one language's text lands in another's
+ * file, and general translations look like market adaptations.
+ */
+export function translationsOf(node: ResourceNode, alias: TranslationAlias): Translation[] {
+  const translations = (node[alias.alias] as Translation[] | undefined) ?? []
+  const marketId = alias.market?.id ?? null
+  return translations.filter((t) => t.locale === alias.locale && (t.market?.id ?? null) === marketId)
+}
 
 /** Resources of a type on the published theme (translatableResources only lists the published theme). */
 async function listPublishedResourceIds(admin: AdminClient, type: ResourceType): Promise<string[]> {
